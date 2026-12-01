@@ -523,7 +523,14 @@ async function answerWithoutWriter(
   // Search by meaning can change which passages the search shows. It has no
   // say where a guide answered, a rule declined, or the keyword match found
   // nothing, so those cost no outside call.
-  if (!search || keywordAnswer.method !== "source-search")
+  // A decision about one person keeps the passages the keyword search found
+  // and is not sent to the embeddings service, the same as when a model
+  // writes (answerOnAnyPath stops it before the ranking by meaning).
+  if (
+    !search ||
+    keywordAnswer.method !== "source-search" ||
+    needsIndividualDecision(question)
+  )
     return { answer: keywordAnswer, retrieval: "keyword" };
   const ranking = await semanticRanking(question, catalog, search, signal);
   if (!ranking) return { answer: keywordAnswer, retrieval: "keyword" };
