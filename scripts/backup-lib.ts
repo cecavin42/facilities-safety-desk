@@ -7,8 +7,8 @@ import {
 import { gzipSync, gunzipSync } from "node:zlib";
 import { existsSync } from "node:fs";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
-import type { Pool } from "pg";
-import { migrate } from "./database";
+import type { Pool, PoolClient } from "pg";
+import { applyMigrations } from "./database";
 const EPHEMERAL = new Set([
   "session",
   "verification",
@@ -25,6 +25,25 @@ export type Snapshot = {
   dependencies: { child: string; parent: string }[];
   sequences: Record<string, { last_value: string; is_called: boolean }>;
 };
+// database-507: where the restore rehearsal may create and drop its scratch
+// database. RESTORE_REHEARSAL_URL names a loopback server on any port (a
+// sandbox or leased database); without it, only DATABASE_URL on 127.0.0.1:54331.
+const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);
+export function rehearsalUrl(
+  env: Record<string, string | undefined> = process.env,
+) {
+  const chosen = env.RESTORE_REHEARSAL_URL;
+  const url = new URL(chosen || env.DATABASE_URL || "");
+  if (
+    chosen
+      ? !LOOPBACK.has(url.hostname)
+      : url.hostname !== "127.0.0.1" || url.port !== "54331"
+  )
+    throw new Error(
+      "Restore rehearsal is restricted to the isolated local database.",
+    );
+  return url;
+}
 export async function backupKey() {
   if (process.env.FSA_BACKUP_KEY) {
     const key = Buffer.from(process.env.FSA_BACKUP_KEY, "base64");
@@ -48,6 +67,12 @@ export async function backupKey() {
   return key;
 }
 export async function snapshot(pool: Pool): Promise<Snapshot> {
+  // plat-02: the back-up stamps this secret's fingerprint and a restore
+  // refuses any other, so an empty one is refused before anything is read.
+  if (!process.env.BETTER_AUTH_SECRET)
+    throw new Error(
+      "BETTER_AUTH_SECRET is empty. Set it to the app's own auth secret: a back-up stamped with another secret cannot be restored. No back-up was written.",
+    );
   const client = await pool.connect();
   try {
     await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
@@ -139,7 +164,50 @@ export function decryptBackup(text: string, key: Buffer): Snapshot {
     throw new Error("Unknown snapshot format.");
   return result;
 }
-export async function restore(data: Snapshot, pool: Pool) {
+/** A restore loads each table as one JSON value, and PostgreSQL refuses a
+ *  value over this many bytes. A back-up stops well below it, with room for
+ *  growth between back-ups; large tables would need to be written in parts. */
+export const RESTORE_TABLE_LIMIT = 268_435_455;
+export const BACKUP_TABLE_LIMIT = 200 * 1024 * 1024;
+/** The back-up and its restore hold the whole snapshot as one string, and
+ *  Node refuses a string of 536,870,912 characters or more ("Invalid string
+ *  length"). A back-up stops well below it (database-502). */
+export const BACKUP_SNAPSHOT_LIMIT = 400 * 1024 * 1024;
+/** JSON bytes of each table, counted row by row, so that counting never
+ *  builds the one long string it is meant to avoid. */
+function tableBytes(data: Snapshot) {
+  return Object.entries(data.tables).map(([name, rows]) => {
+    let bytes = 2 + Math.max(rows.length - 1, 0);
+    for (const row of rows)
+      bytes += Buffer.byteLength(JSON.stringify(row) ?? "null");
+    return { name, bytes };
+  });
+}
+const mb = (bytes: number) => Math.ceil(bytes / 1048576);
+export function assertTablesFit(data: Snapshot, limit: number, outcome: string) {
+  for (const { name, bytes } of tableBytes(data))
+    if (bytes > limit)
+      throw new Error(
+        `Table ${name} holds ${mb(bytes)} MB as JSON, over the ${Math.floor(limit / 1048576)} MB a restore can load in one piece. ${outcome}`,
+      );
+}
+export function assertSnapshotFits(data: Snapshot, limit: number, outcome: string) {
+  const sizes = tableBytes(data).sort((a, b) => b.bytes - a.bytes);
+  const total = sizes.reduce((sum, t) => sum + t.bytes, 0);
+  if (total > limit)
+    throw new Error(
+      `The back-up holds ${mb(total)} MB as JSON, over the ${Math.floor(limit / 1048576)} MB it can hold in one piece. Largest tables: ${sizes
+        .slice(0, 3)
+        .map((t) => `${t.name} ${mb(t.bytes)} MB`)
+        .join(", ")}. ${outcome}`,
+    );
+}
+export async function restore(
+  data: Snapshot,
+  pool: Pool,
+  tableLimit = RESTORE_TABLE_LIMIT,
+) {
+  assertTablesFit(data, tableLimit, "No table was changed.");
   const count = Number(
     (
       await pool.query(
@@ -165,9 +233,24 @@ export async function restore(data: Snapshot, pool: Pool) {
     "UTF8"
   )
     throw new Error("Restore target must use UTF-8.");
-  await migrate(pool);
+  // database-501: schema, checks and rows in one transaction, so a refused or
+  // failed restore leaves the target empty and the retry is not refused.
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await applyMigrations(client);
+    await load(data, client);
+    await client.query("COMMIT");
+  } catch (e) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+async function load(data: Snapshot, client: PoolClient) {
   const current = (
-    await pool.query(
+    await client.query(
       "SELECT name,checksum FROM schema_migrations ORDER BY name",
     )
   ).rows;
@@ -182,7 +265,7 @@ export async function restore(data: Snapshot, pool: Pool) {
     );
   const available = new Set(
     (
-      await pool.query(
+      await client.query(
         "SELECT table_name FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE'",
       )
     ).rows.map((r) => r.table_name),
@@ -203,28 +286,18 @@ export async function restore(data: Snapshot, pool: Pool) {
       pending.delete(name);
     }
   }
-  const client = await pool.connect();
-  try {
-    await client.query("BEGIN");
-    await client.query("DELETE FROM schema_migrations");
-    for (const name of order)
-      await client.query(
-        `INSERT INTO ${quote(name)} SELECT * FROM jsonb_populate_recordset(NULL::${quote(name)},$1::jsonb)`,
-        [JSON.stringify(data.tables[name])],
-      );
-    for (const [name, sequence] of Object.entries(data.sequences))
-      await client.query("SELECT setval($1::regclass,$2,$3)", [
-        quote(name),
-        sequence.last_value,
-        sequence.is_called,
-      ]);
-    await client.query("COMMIT");
-  } catch (e) {
-    await client.query("ROLLBACK");
-    throw e;
-  } finally {
-    client.release();
-  }
+  await client.query("DELETE FROM schema_migrations");
+  for (const name of order)
+    await client.query(
+      `INSERT INTO ${quote(name)} SELECT * FROM jsonb_populate_recordset(NULL::${quote(name)},$1::jsonb)`,
+      [JSON.stringify(data.tables[name])],
+    );
+  for (const [name, sequence] of Object.entries(data.sequences))
+    await client.query("SELECT setval($1::regclass,$2,$3)", [
+      quote(name),
+      sequence.last_value,
+      sequence.is_called,
+    ]);
 }
 export const tableHashes = (data: Snapshot) =>
   Object.fromEntries(

@@ -1,17 +1,23 @@
 "use client";
-import { useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import PageHeader from "@/components/PageHeader";
 import DataStatus from "@/components/DataStatus";
-import { downloadText, toCsv } from "@/lib/csv";
+import { downloadText, readCsvFile, toCsv } from "@/lib/csv";
 import { COLUMN_HELP, templateCsv } from "@/lib/export";
 import {
   checkIncidentCsv,
+  importStatus,
   planImport,
   type CheckedImport,
 } from "@/lib/incident-import";
 import { MAX_CSV_BYTES } from "@/lib/import-limits";
 import { useAppData } from "@/lib/store";
+
+const NO_PLAN: ReturnType<typeof planImport> = {
+  records: [],
+  duplicateCount: 0,
+};
 
 export default function UploadPage() {
   const { ready, error, refresh, records, importRecords } = useAppData();
@@ -24,10 +30,18 @@ export default function UploadPage() {
     skipped: number;
   } | null>(null);
   const [message, setMessage] = useState("");
+  const [importError, setImportError] = useState("");
   const sequence = useRef(0);
-  const plan = checked
-    ? planImport(checked.good, records)
-    : { records: [], duplicateCount: 0 };
+  const completedHeading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (completed) completedHeading.current?.focus();
+  }, [completed]);
+  // efficiency-402: planImport fingerprints every loaded record, so keep the
+  // plan until the checked file or the loaded records change.
+  const plan = useMemo(
+    () => (checked ? planImport(checked.good, records) : NO_PLAN),
+    [checked, records],
+  );
   const count = allowDuplicates
     ? (checked?.good.length ?? 0)
     : plan.records.length;
@@ -38,6 +52,7 @@ export default function UploadPage() {
     setCompleted(null);
     setChecked(null);
     setMessage("");
+    setImportError("");
     setAllowDuplicates(false);
     setLoading(false);
     if (!file) return;
@@ -52,7 +67,7 @@ export default function UploadPage() {
     }
     setLoading(true);
     try {
-      const text = await file.text();
+      const text = await readCsvFile(file);
       if (ticket === sequence.current)
         setChecked(checkIncidentCsv(file.name, text));
     } catch {
@@ -68,6 +83,7 @@ export default function UploadPage() {
     if (!checked || saving || loading || !count || !ready) return;
     setSaving(true);
     setMessage("");
+    setImportError("");
     try {
       const result = await importRecords(checked.good, allowDuplicates);
       setCompleted({
@@ -75,7 +91,7 @@ export default function UploadPage() {
         skipped: result.duplicateCount + checked.bad.length,
       });
     } catch (e) {
-      setMessage(
+      setImportError(
         e instanceof Error
           ? e.message
           : "The import was not saved. Keep this preview and retry.",
@@ -92,6 +108,15 @@ export default function UploadPage() {
         description="Preview your spreadsheet, correct any problems, and bring valid incidents into the register. Nothing is saved until you confirm the import."
       />
       <DataStatus error={error} retry={refresh} />
+      {/* Stays mounted, so the check and the import are said (WCAG 4.1.3). */}
+      <p role="status" className="sr-only">
+        {importStatus({
+          checked,
+          duplicateCount: plan.duplicateCount,
+          loading,
+          completed,
+        })}
+      </p>
       <ol className="grid gap-3 text-sm sm:grid-cols-3">
         {[
           "1. Choose a CSV",
@@ -141,6 +166,11 @@ export default function UploadPage() {
             {COLUMN_HELP}
           </p>
           <p className="mt-3 text-sm text-slate-600">
+            Dates can be written as YYYY-MM-DD or month/day/year (11/5/2026),
+            and times as 24-hour (14:30) or with AM or PM (2:30 PM), so a file
+            saved from a spreadsheet program imports as it is.
+          </p>
+          <p className="mt-3 text-sm text-slate-600">
             Use the same choices as the incident form. An exported file can be
             reimported, but imported rows receive new IDs, a new creation date,
             and Open status.
@@ -148,10 +178,7 @@ export default function UploadPage() {
         </details>
       </section>
       {loading && (
-        <p
-          role="status"
-          className="rounded-xl bg-teal-50 p-4 text-sm text-teal-900"
-        >
+        <p className="rounded-xl bg-teal-50 p-4 text-sm text-teal-900">
           Reading and checking the file…
         </p>
       )}
@@ -164,11 +191,12 @@ export default function UploadPage() {
         </p>
       )}
       {completed ? (
-        <section
-          role="status"
-          className="rounded-2xl border border-teal-200 bg-teal-50 p-6"
-        >
-          <h2 className="text-xl font-semibold text-teal-950">
+        <section className="rounded-2xl border border-teal-200 bg-teal-50 p-6">
+          <h2
+            ref={completedHeading}
+            tabIndex={-1}
+            className="text-xl font-semibold text-teal-950"
+          >
             {completed.count} {completed.count === 1 ? "report" : "reports"}{" "}
             imported
           </h2>
@@ -299,7 +327,8 @@ export default function UploadPage() {
                 )}
                 <div className="flex flex-wrap items-center gap-4 border-t border-slate-200 pt-5">
                   <button
-                    disabled={!ready || !count || saving || loading}
+                    disabled={!ready || !count || loading}
+                    aria-disabled={saving || undefined}
                     onClick={importNow}
                     className="btn-primary"
                   >
@@ -312,6 +341,14 @@ export default function UploadPage() {
                     <br />
                     Invalid rows stay out of the register.
                   </p>
+                  {importError && (
+                    <p
+                      role="alert"
+                      className="w-full rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-900"
+                    >
+                      {importError}
+                    </p>
+                  )}
                 </div>
               </>
             )}

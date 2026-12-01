@@ -19,9 +19,11 @@ import { useAppData } from "@/lib/store";
 import StatusBadge from "./StatusBadge";
 import OverviewChart from "./OverviewChart";
 import DataStatus from "./DataStatus";
-export default function Dashboard({ lastUpdated }: { lastUpdated: string }) {
+import { recentlyFiled } from "@/lib/record-view";
+import { freshnessLabel } from "@/lib/freshness";
+export default function Dashboard() {
   const user = useCurrentUser();
-  const { ready, error, refresh, records } = useAppData();
+  const { ready, error, refresh, records, loadedAt } = useAppData();
   const counts = {
     open: records.filter((r) => r.status === "Open").length,
     review: records.filter((r) => r.status === "Under review").length,
@@ -63,8 +65,8 @@ export default function Dashboard({ lastUpdated }: { lastUpdated: string }) {
   ];
   let offset = 0;
   const segments = [
-    { label: "Open", value: counts.open, color: "#dba757" },
-    { label: "Under review", value: counts.review, color: "#7a8ecc" },
+    { label: "Open", value: counts.open, color: "#b07a1c" },
+    { label: "Under review", value: counts.review, color: "#5d74b8" },
     { label: "Closed", value: counts.closed, color: "#1b9782" },
   ];
   return (
@@ -116,6 +118,10 @@ export default function Dashboard({ lastUpdated }: { lastUpdated: string }) {
           </div>
           {ready ? (
             <OverviewChart records={records} />
+          ) : error ? (
+            <div className="chart-loading">
+              Report activity could not be loaded.
+            </div>
           ) : (
             <div className="chart-loading" role="status">
               Loading report activity…
@@ -203,11 +209,11 @@ export default function Dashboard({ lastUpdated }: { lastUpdated: string }) {
                 <span>Location</span>
                 <span>Status</span>
               </div>
-              {records.slice(0, 5).map((r) => (
+              {recentlyFiled(records, 5).map((r) => (
                 <Link
                   className="recent-row"
                   key={r.id}
-                  href={`/records?q=${encodeURIComponent(r.id)}`}
+                  href={`/records?id=${encodeURIComponent(r.id)}`}
                 >
                   <span className="recent-report-name">
                     <i>
@@ -232,12 +238,18 @@ export default function Dashboard({ lastUpdated }: { lastUpdated: string }) {
             <div className="dashboard-empty">
               <ClipboardList size={30} />
               <h3>
-                {ready ? "Your register starts here" : "Loading reports…"}
+                {ready
+                  ? "Your register starts here"
+                  : error
+                    ? "Could not load reports"
+                    : "Loading reports…"}
               </h3>
               <p>
                 {ready
                   ? "Create a report and follow its progress in this workspace."
-                  : "Retrieving your accessible records."}
+                  : error
+                    ? "Use Retry loading above to try again."
+                    : "Retrieving your accessible records."}
               </p>
               {ready && (
                 <Link href="/report" className="text-action">
@@ -299,7 +311,7 @@ export default function Dashboard({ lastUpdated }: { lastUpdated: string }) {
           Server-saved records ·{" "}
           {user.role === "admin" ? "Shared register" : "Your reports only"}
         </span>
-        <span>Last updated {lastUpdated}</span>
+        <span>{freshnessLabel(loadedAt)}</span>
       </footer>
     </div>
   );

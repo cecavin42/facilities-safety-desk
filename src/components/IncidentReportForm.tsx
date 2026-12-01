@@ -23,6 +23,8 @@ import {
   type ReportInput,
 } from "@/lib/options";
 import { validateReport } from "@/lib/validation";
+import { changeEventType } from "@/lib/event-severity";
+import { localDate } from "@/lib/app-time";
 
 type NewReport = Omit<IncidentRecord, "id" | "createdAt" | "status">;
 type Errors = Partial<Record<FormField, string>>;
@@ -36,11 +38,11 @@ type Props = {
 };
 
 const control =
-  "mt-2 min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-base text-slate-900 shadow-sm outline-none transition focus:border-teal-700 focus:ring-2 focus:ring-teal-700/20 aria-invalid:border-red-600 aria-invalid:bg-red-50/30 disabled:bg-slate-100";
+  "mt-2 min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-base text-slate-900 shadow-sm transition focus:border-teal-700 focus:outline-2 focus:outline-offset-2 focus:outline-teal-700 aria-invalid:border-red-600 aria-invalid:bg-red-50/30 disabled:bg-slate-100";
 const action =
   "inline-flex min-h-11 items-center justify-center rounded-lg px-5 py-2.5 text-sm font-semibold outline-none focus-visible:ring-2 focus-visible:ring-teal-700 focus-visible:ring-offset-2 disabled:cursor-wait disabled:opacity-50";
 
-function Field({
+export function Field({
   name,
   required,
   hint,
@@ -71,25 +73,37 @@ function Field({
       {cloneElement(children, {
         "aria-invalid": !!error,
         "aria-required": !!required,
-        "aria-describedby": error
-          ? `e-${name}`
-          : hint
-            ? `h-${name}`
-            : undefined,
+        "aria-describedby":
+          [error && `e-${name}`, hint && `h-${name}`]
+            .filter(Boolean)
+            .join(" ") || undefined,
       })}
-      {error ? (
+      {error && (
         <p id={`e-${name}`} className="mt-2 text-sm font-medium text-red-800">
           {error}
         </p>
-      ) : (
-        hint && (
-          <p id={`h-${name}`} className="mt-2 text-sm leading-5 text-slate-600">
-            {hint}
-          </p>
-        )
+      )}
+      {hint && (
+        <p id={`h-${name}`} className="mt-2 text-sm leading-5 text-slate-600">
+          {hint}
+        </p>
       )}
     </div>
   );
+}
+
+// The summary above the form is an alert, so a screen reader reads it again
+// whenever its text changes. It keeps the messages of the last save attempt
+// ("it is 5" stays "it is 5" while the person types) and only drops a field
+// once that field is corrected; the message under each field stays live.
+export function errorSummary(
+  atSave: Errors,
+  current: Errors,
+): [FormField, string][] {
+  return FORM_FIELDS.flatMap((name): [FormField, string][] => {
+    const message = atSave[name];
+    return message && current[name] ? [[name, message]] : [];
+  });
 }
 
 function Section({
@@ -140,6 +154,7 @@ export default function IncidentReportForm({
 }: Props) {
   const [values, setValues] = useState<ReportInput>({});
   const [errors, setErrors] = useState<Errors>({});
+  const [summary, setSummary] = useState<Errors>({});
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState<{ id: string; report: NewReport } | null>(
@@ -150,14 +165,19 @@ export default function IncidentReportForm({
   );
   const submitting = useRef(false);
   const requestId = useRef<string | null>(null);
+  const keptSeverity = useRef("");
   const successHeading = useRef<HTMLHeadingElement>(null);
+  const saveErrorBox = useRef<HTMLDivElement>(null);
   const nearMiss =
     values.eventType === "Near miss" || values.eventType === "Unsafe condition";
-  const invalidFields = FORM_FIELDS.filter((name) => errors[name]);
+  const invalidFields = errorSummary(summary, errors);
 
   useEffect(() => {
     if (saved) successHeading.current?.focus();
   }, [saved]);
+  useEffect(() => {
+    if (saveError) saveErrorBox.current?.focus();
+  }, [saveError]);
   useEffect(() => {
     try {
       const raw = sessionStorage.getItem(draftKey);
@@ -194,14 +214,13 @@ export default function IncidentReportForm({
     ) => {
       requestId.current = null;
       const value = event.target.value;
-      const next = {
-        ...values,
-        [name]: value,
-        ...(name === "eventType" &&
-        ["Near miss", "Unsafe condition"].includes(value)
-          ? { severity: "None" }
-          : {}),
-      };
+      let next: ReportInput = { ...values, [name]: value };
+      if (name === "severity") keptSeverity.current = "";
+      if (name === "eventType") {
+        const step = changeEventType(values, value, keptSeverity.current);
+        next = step.values;
+        keptSeverity.current = step.kept;
+      }
       setValues(next);
       try {
         sessionStorage.setItem(draftKey, JSON.stringify(next));
@@ -238,6 +257,7 @@ export default function IncidentReportForm({
     const checked = validateReport(values);
     if (!checked.ok) {
       setErrors(checked.errors);
+      setSummary(checked.errors);
       setSaveError(null);
       const first = FORM_FIELDS.find((name) => checked.errors[name]);
       if (first) requestAnimationFrame(() => focusField(first));
@@ -257,6 +277,7 @@ export default function IncidentReportForm({
       setSaved({ id, report: checked.record });
       setDraftNotice("A new draft will be kept in this tab as you type.");
       setValues({});
+      keptSeverity.current = "";
       try {
         sessionStorage.removeItem(draftKey);
       } catch {
@@ -408,6 +429,7 @@ export default function IncidentReportForm({
               try {
                 sessionStorage.removeItem(draftKey);
                 setValues({});
+                keptSeverity.current = "";
                 setErrors({});
                 setSaveError(null);
                 setDraftNotice("Draft cleared from this tab.");
@@ -440,14 +462,6 @@ export default function IncidentReportForm({
           )}
         </div>
       )}
-      {saveError && (
-        <div
-          role="alert"
-          className="rounded-xl border border-red-300 bg-red-50 p-4 text-sm text-red-900"
-        >
-          <strong>Report not saved.</strong> {saveError}
-        </div>
-      )}
       {!!invalidFields.length && (
         <div
           role="alert"
@@ -458,7 +472,7 @@ export default function IncidentReportForm({
             {invalidFields.length === 1 ? "field" : "fields"} before saving.
           </p>
           <ul className="mt-3 list-disc space-y-2 pl-5">
-            {invalidFields.map((name) => (
+            {invalidFields.map(([name, message]) => (
               <li key={name}>
                 <a
                   href={`#f-${name}`}
@@ -468,7 +482,7 @@ export default function IncidentReportForm({
                   }}
                   className="underline decoration-red-300 underline-offset-2 focus-visible:outline-2 focus-visible:outline-red-800"
                 >
-                  {FIELD_LABELS[name]}: {errors[name]}
+                  {FIELD_LABELS[name]}: {message}
                 </a>
               </li>
             ))}
@@ -500,6 +514,7 @@ export default function IncidentReportForm({
               <input
                 id="f-eventDate"
                 type="date"
+                max={localDate()}
                 className={control}
                 value={values.eventDate ?? ""}
                 onChange={change("eventDate")}
@@ -580,14 +595,25 @@ export default function IncidentReportForm({
             <Field name="equipment" required error={errors.equipment}>
               {select("equipment", EQUIPMENT)}
             </Field>
-            {values.severity === "Hospitalization" && (
-              <div className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm leading-6 text-amber-950 sm:col-span-2">
-                <strong>Reminder:</strong> an in-patient hospitalization must be
-                reported to TOSHA within 24 hours (a work-related death within 8
-                hours). Source: Tenn. Comp. R. &amp; Regs. 0800-01-03-.05(1)(a).
-                This app does not file the report for you.
-              </div>
-            )}
+            {/* Mounted always, so the reminder is said when Hospitalization is
+                chosen; empty, it takes no place in the grid. */}
+            <div
+              role="status"
+              className={
+                values.severity === "Hospitalization"
+                  ? "rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm leading-6 text-amber-950 sm:col-span-2"
+                  : "sr-only"
+              }
+            >
+              {values.severity === "Hospitalization" && (
+                <>
+                  <strong>Reminder:</strong> an in-patient hospitalization must be
+                  reported to TOSHA within 24 hours (a work-related death within 8
+                  hours). Source: Tenn. Comp. R. &amp; Regs. 0800-01-03-.05(1)(a).
+                  This app does not file the report for you.
+                </>
+              )}
+            </div>
             <div className="sm:col-span-2">
               <Field
                 name="description"
@@ -676,6 +702,17 @@ export default function IncidentReportForm({
               <p role="status" className="mb-3 text-sm text-slate-600">
                 Preparing report storage...
               </p>
+            )}
+            {/* Next to the Save button, where the person is when a save fails. */}
+            {saveError && (
+              <div
+                ref={saveErrorBox}
+                tabIndex={-1}
+                role="alert"
+                className="mb-4 rounded-xl border border-red-300 bg-red-50 p-4 text-sm text-red-900"
+              >
+                <strong>Report not saved.</strong> {saveError}
+              </div>
             )}
             <button
               type="submit"

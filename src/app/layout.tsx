@@ -15,7 +15,13 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Facilities Safety Desk",
+  // A page that names itself (in a layout.tsx beside it) gets the site name
+  // after it, so the tab and a screen reader say which page this is:
+  // "Verify your sign-in · Facilities Safety Desk".
+  title: {
+    default: "Facilities Safety Desk",
+    template: "%s · Facilities Safety Desk",
+  },
   icons: { icon: "/brand/mark.svg" },
   description:
     "Report incidents and near misses, see safety trends, and ask questions answered from approved safety documents. A student project, not an official university site.",
@@ -35,7 +41,7 @@ export default function RootLayout({
         <a href="#main-content" className="skip-link">
           Skip to content
         </a>
-        <div className="demo-banner no-print">
+        <div role="region" aria-label="Prototype notice" className="demo-banner no-print">
           Classroom prototype · Fictional data · Not an official university
           service.
         </div>

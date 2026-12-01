@@ -1,4 +1,5 @@
 import "server-only";
+import { createHash } from "node:crypto";
 import {
   embeddingSettings,
   type EmbeddingSettings,
@@ -181,12 +182,14 @@ export function ollamaProvider(settings: On): EmbeddingProvider {
   };
 }
 
-let cached: { key: string; provider: EmbeddingProvider } | undefined;
+let cached:
+  | { key: string; settings: string; provider: EmbeddingProvider }
+  | undefined;
 
 // The provider the running app uses, or null when the feature is off.
 export function configuredProvider(
   env: NodeJS.ProcessEnv = process.env,
-): { provider: EmbeddingProvider; timeoutMs: number } | null {
+): { provider: EmbeddingProvider; timeoutMs: number; settings: string } | null {
   const settings = embeddingSettings(env);
   if (!settings.on) return null;
   const key = [
@@ -198,10 +201,17 @@ export function configuredProvider(
   if (cached?.key !== key)
     cached = {
       key,
+      // A label for these settings that changes with the key or the address
+      // but does not hold the key itself.
+      settings: createHash("sha256").update(key).digest("hex"),
       provider:
         settings.provider === "voyage"
           ? voyageProvider(settings)
           : ollamaProvider(settings),
     };
-  return { provider: cached.provider, timeoutMs: settings.timeoutMs };
+  return {
+    provider: cached.provider,
+    timeoutMs: settings.timeoutMs,
+    settings: cached.settings,
+  };
 }

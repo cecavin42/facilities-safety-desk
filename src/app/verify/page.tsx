@@ -1,6 +1,6 @@
 "use client";
 import { useState } from "react";
-import { api } from "@/lib/client-api";
+import { api, verifyErrorText } from "@/lib/client-api";
 export default function VerifyPage() {
   const [code, setCode] = useState("");
   const [backup, setBackup] = useState(false);
@@ -18,7 +18,7 @@ export default function VerifyPage() {
       );
       window.location.replace("/");
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Verification failed.");
+      setError(verifyErrorText(e));
     } finally {
       setBusy(false);
     }
@@ -52,24 +52,26 @@ export default function VerifyPage() {
           {busy ? "Verifying…" : "Verify"}
         </button>
       </form>
-      <button
-        className="text-action mt-4"
-        onClick={() => {
-          setBackup((v) => !v);
-          setCode("");
-          setError("");
-        }}
-      >
-        {backup ? "Use an authenticator code" : "Use a backup code"}
-      </button>
-      {error && (
-        <p role="alert" className="mt-4 text-sm text-red-800">
-          {error}
-        </p>
-      )}
-      <a href="/sign-in" className="text-action mt-5 block">
-        Start sign-in again
-      </a>
+      <div className="mt-4 flex flex-col items-start gap-2">
+        <button
+          className="text-action"
+          onClick={() => {
+            setBackup((v) => !v);
+            setCode("");
+            setError("");
+          }}
+        >
+          {backup ? "Use an authenticator code" : "Use a backup code"}
+        </button>
+        {error && (
+          <p role="alert" className="text-sm text-red-800">
+            {error}
+          </p>
+        )}
+        <a href="/sign-in" className="text-action">
+          Start sign-in again
+        </a>
+      </div>
     </main>
   );
 }

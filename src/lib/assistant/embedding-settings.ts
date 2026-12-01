@@ -12,6 +12,10 @@ export const OLLAMA_URL = "http://127.0.0.1:11434";
 // How long one question may wait for its embedding before keyword search
 // answers alone.
 const DEFAULT_TIMEOUT_MS = 2500;
+// Values up to 10000 are accepted; anything above this is held to it, so the
+// embedding wait and the Claude wait (at most 20 s) fit inside the ask
+// route's 30 seconds (cost-301).
+export const EMBEDDINGS_TIMEOUT_CAP_MS = 7000;
 
 export type EmbeddingSettings =
   | { on: false; problems: string[] }
@@ -28,16 +32,33 @@ export type EmbeddingSettings =
       timeoutMs: number;
     };
 
-export function embeddingSettings(
+// A browser-visible setting would publish the key to every visitor. Caught by
+// its name, or by its value: a Voyage key (pa-) or the app's own key.
+// The deployment check runs this on every build, previews included.
+export function publicEmbeddingsKeyProblems(
   env: NodeJS.ProcessEnv = process.env,
-): EmbeddingSettings {
+): string[] {
+  const key = env.ASSISTANT_EMBEDDINGS_API_KEY?.trim();
   const problems: string[] = [];
-  // A browser-visible setting would publish the key to every visitor.
-  for (const name of Object.keys(env))
-    if (/^NEXT_PUBLIC_.*(EMBEDDING|VOYAGE)/i.test(name) && env[name])
+  for (const name of Object.keys(env)) {
+    if (!/^NEXT_PUBLIC_/i.test(name) || !env[name]) continue;
+    const value = env[name].trim();
+    if (
+      /(EMBEDDING|VOYAGE)/i.test(name) ||
+      value.startsWith("pa-") ||
+      (key && value === key)
+    )
       problems.push(
         `${name} would be sent to every browser; remove it and use ASSISTANT_EMBEDDINGS_API_KEY`,
       );
+  }
+  return problems;
+}
+
+export function embeddingSettings(
+  env: NodeJS.ProcessEnv = process.env,
+): EmbeddingSettings {
+  const problems = publicEmbeddingsKeyProblems(env);
   const apiKey = env.ASSISTANT_EMBEDDINGS_API_KEY?.trim() ?? "";
   // For measurements on a development computer: a model served by Ollama on
   // this machine. A key, when set, wins.
@@ -87,6 +108,6 @@ export function embeddingSettings(
     model,
     apiKey,
     baseURL: apiKey ? baseURL : OLLAMA_URL,
-    timeoutMs,
+    timeoutMs: Math.min(timeoutMs, EMBEDDINGS_TIMEOUT_CAP_MS),
   };
 }

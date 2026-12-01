@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID, randomBytes } from "node:crypto";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { Pool } from "pg";
+import { localDate } from "../src/lib/app-time";
 const base = "http://127.0.0.1:3103";
 // The main function verifies the isolated loopback database before calling this.
 async function resetLocalRateCounters() {
@@ -134,7 +135,7 @@ async function main() {
     records: unknown[];
   };
   const report = {
-    eventDate: new Date().toISOString().slice(0, 10),
+    eventDate: localDate(),
     eventTime: "09:30",
     location: "Loading dock",
     buildingName: "",
@@ -386,6 +387,29 @@ async function main() {
           active: true,
         });
       }
+    },
+  );
+  await check(
+    "a save from a page that shows an older state of an account is refused",
+    async () => {
+      // B is an active Employee; the page saving the row still shows B as
+      // switched off, so another manager changed B since it was loaded.
+      assert.equal(
+        (
+          await admin.request(`/api/admin/users/${bData.user.id}`, "PATCH", {
+            role: "admin",
+            active: true,
+            expected: { role: "user", active: false },
+          })
+        ).status,
+        409,
+      );
+      const listing = await admin.request("/api/admin/users");
+      const row = (listing.data as { id: string; role: string; banned: boolean }[]).find(
+        (u) => u.id === bData.user.id,
+      );
+      assert.equal(row?.role, "user");
+      assert.equal(row?.banned, false);
     },
   );
   await check(

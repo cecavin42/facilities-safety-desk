@@ -1,5 +1,5 @@
 "use client";
-import { Suspense, useState } from "react";
+import { Suspense, useEffect, useState, useSyncExternalStore } from "react";
 import { useSearchParams } from "next/navigation";
 import { ChevronDown, MapPin, FileText, Download, Plus } from "lucide-react";
 import StatusBadge from "@/components/StatusBadge";
@@ -8,24 +8,31 @@ import Link from "next/link";
 import Filters, { EMPTY_FILTERS, applyFilters } from "@/components/Filters";
 import PageHeader from "@/components/PageHeader";
 import DataStatus from "@/components/DataStatus";
-import { downloadText } from "@/lib/csv";
-import { recordsToCsv } from "@/lib/export";
+import { EXPORT_NOTICE, exportRecords } from "@/lib/export";
 import { STATUSES, type IncidentRecord, type Status } from "@/lib/options";
 import { sortRecords, filterError, type SortOrder } from "@/lib/record-view";
 import { useAppData } from "@/lib/store";
+import {
+  clearTopSearch,
+  peekTopSearch,
+  subscribeTopSearch,
+  topSearchVersion,
+} from "@/lib/top-search";
 const PAGE = 12;
 
 function RecordCard({
   record: r,
   changeStatus,
   busy,
+  initiallyOpen = false,
 }: {
   record: IncidentRecord;
   changeStatus: (id: string, status: Status) => void;
   busy: boolean;
+  initiallyOpen?: boolean;
 }) {
   const canManage = useCurrentUser().role === "admin";
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(initiallyOpen);
   return (
     <article className={`register-row ${expanded ? "register-row-open" : ""}`}>
       <div className="register-row-summary">
@@ -34,8 +41,11 @@ function RecordCard({
             <FileText size={17} />
           </span>
           <span>
-            <h3>{r.id}</h3>
-            <small>{r.eventType}</small>
+            <h3>
+              {r.id}
+              <span className="sr-only">, {r.eventType}</span>
+            </h3>
+            <small aria-hidden="true">{r.eventType}</small>
           </span>
         </div>
         <p className="register-description">{r.description}</p>
@@ -75,6 +85,9 @@ function RecordCard({
               ["Immediate action", r.immediateAction || "Not provided"],
               ["Reporter", r.reporterName],
               ["Email", r.reporterEmail],
+              ...(canManage
+                ? [["Entered by (account)", r.enteredBy || "Not recorded"]]
+                : []),
               ["Created", r.createdAt.slice(0, 10)],
             ].map(([label, value]) => (
               <div key={label}>
@@ -113,13 +126,23 @@ export default function RecordsPage() {
 }
 function RecordsQuery() {
   const query = useSearchParams();
-  const q = query.get("q") || "";
+  // Words from the top-bar search arrive in memory, never in the address.
+  const searched = useSyncExternalStore(
+    subscribeTopSearch,
+    topSearchVersion,
+    () => 0,
+  );
+  const words = peekTopSearch();
+  useEffect(() => clearTopSearch(), [searched]);
+  const q = words || query.get("q") || "";
   const status = query.get("status") || "";
+  const id = query.get("id") || "";
   return (
     <RecordsContent
-      key={query.toString()}
+      key={`${query.toString()}#${searched}`}
       initialFilters={{
         ...EMPTY_FILTERS,
+        id: id.slice(0, 40),
         search: q.slice(0, 120),
         status: STATUSES.includes(status as Status) ? status : "",
       }}
@@ -172,11 +195,13 @@ function RecordsContent({
         <button
           className="btn-secondary"
           disabled={!ready || !rows.length || !!filterError(filters)}
+          title={EXPORT_NOTICE}
           onClick={() =>
-            downloadText(
+            exportRecords(
               `incidents-${new Date().toISOString().slice(0, 10)}.csv`,
-              recordsToCsv(rows),
-            )
+              rows,
+              "records",
+            ).catch((e: Error) => window.alert(e.message))
           }
         >
           <Download size={14} />{" "}
@@ -228,16 +253,20 @@ function RecordsContent({
             </label>
           </div>
           {rows.length ? (
-            <div className="register-list">
-              {rows.slice(0, shown).map((record) => (
-                <RecordCard
-                  key={record.id}
-                  record={record}
-                  changeStatus={changeStatus}
-                  busy={!!busy}
-                />
-              ))}
-            </div>
+            <>
+              <h2 className="sr-only">Reports</h2>
+              <div className="register-list">
+                {rows.slice(0, shown).map((record) => (
+                  <RecordCard
+                    key={record.id}
+                    record={record}
+                    changeStatus={changeStatus}
+                    busy={!!busy}
+                    initiallyOpen={!!filters.id && record.id === filters.id}
+                  />
+                ))}
+              </div>
+            </>
           ) : (
             <section className="rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-12 text-center">
               <h2 className="text-xl font-semibold">

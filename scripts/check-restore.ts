@@ -9,14 +9,11 @@ import {
   decryptBackup,
   restore,
   tableHashes,
+  rehearsalUrl,
 } from "./backup-lib";
 async function main() {
   process.loadEnvFile(".env.local");
-  const url = new URL(process.env.DATABASE_URL!);
-  if (url.hostname !== "127.0.0.1" || url.port !== "54331")
-    throw new Error(
-      "Restore rehearsal is restricted to the isolated local database.",
-    );
+  const url = rehearsalUrl();
   const source = new Pool({ connectionString: url.toString() });
   const name = `fsd_restore_${Date.now()}`;
   let target: Pool | undefined;
@@ -41,6 +38,17 @@ async function main() {
     created = true;
     url.pathname = "/" + name;
     target = new Pool({ connectionString: url.toString() });
+    const secret = process.env.BETTER_AUTH_SECRET;
+    process.env.BETTER_AUTH_SECRET = (secret || "") + "-not-the-original";
+    try {
+      await assert.rejects(
+        () => restore(decoded, target!),
+        /original auth secret/,
+      );
+    } finally {
+      if (secret === undefined) delete process.env.BETTER_AUTH_SECRET;
+      else process.env.BETTER_AUTH_SECRET = secret;
+    }
     await restore(decoded, target);
     const after = await snapshot(target);
     assert.deepEqual(tableHashes(after), tableHashes(data));
@@ -78,6 +86,7 @@ async function main() {
       restoredAdminPasswordWorks: true,
       tamperRejected: true,
       wrongKeyRejected: true,
+      wrongAuthSecretRejected: true,
       nonemptyTargetRejected: true,
       encryptedBackup: file,
     };

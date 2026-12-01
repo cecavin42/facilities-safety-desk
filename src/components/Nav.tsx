@@ -41,6 +41,7 @@ export default function Nav({ onNavigate }: { onNavigate?: () => void }) {
   const path = usePathname();
   const user = useCurrentUser();
   const [error, setError] = useState("");
+  const [signingOut, setSigningOut] = useState(false);
   const initials = user.name
     .split(/\s+/)
     .filter(Boolean)
@@ -65,8 +66,8 @@ export default function Nav({ onNavigate }: { onNavigate?: () => void }) {
       <Link
         href="/"
         className="side-brand"
+        aria-label="Facilities Safety Desk. Overview"
         onClick={onNavigate}
-        aria-label="Facilities Safety Desk overview"
       >
         <Brand light />
       </Link>
@@ -118,8 +119,15 @@ export default function Nav({ onNavigate }: { onNavigate?: () => void }) {
             aria-label="Sign out"
             title="Sign out"
             className="side-signout icon-button"
+            disabled={signingOut}
+            aria-busy={signingOut}
             onClick={() => {
-              void signOut().catch((e) => setError(e.message));
+              setError("");
+              setSigningOut(true);
+              void signOut().catch((e) => {
+                setError(e.message);
+                setSigningOut(false);
+              });
             }}
           >
             <LogOut size={17} />

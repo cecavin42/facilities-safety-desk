@@ -19,7 +19,8 @@ function weighted<T>(r: () => number, items: [T, number][]): T {
 
 const FIRST = ["Alex", "Jordan", "Sam", "Taylor", "Morgan", "Casey", "Riley", "Jamie", "Drew", "Quinn", "Avery", "Reese"];
 const LAST = ["Smith", "Johnson", "Lee", "Brown", "Davis", "Garcia", "Miller", "Wilson", "Moore", "Clark", "Hall", "Young"];
-const BUILDINGS = ["Hodges Library", "Science Hall", "Student Union", "Ayres Hall", "Recreation Center", "Engineering Annex"];
+// Made-up names: the demo data names no real campus.
+const BUILDINGS = ["Main Library", "Science Hall", "Student Union", "Example Hall", "Recreation Center", "Engineering Annex"];
 
 const DESCRIPTIONS: Record<EventType, string[]> = {
   Injury: [

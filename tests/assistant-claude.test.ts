@@ -15,6 +15,7 @@ import {
   checkReply,
   hasSeveralParts,
   passagesForWriter,
+  writerSchema,
   writerUserMessage,
   type ModelCall,
   type Transport,
@@ -283,7 +284,8 @@ test("replies that are not the agreed shape are discarded", () => {
   assert.equal(reasonOf(full({ heading: "", text: "Tell Facilities.", cites: ["P1"] })), "invalid-shape");
   assert.equal(reasonOf(full({ heading: "Reporting", text: "Tell Facilities.", cites: ["P1"], note: "x" })), "invalid-shape");
   assert.equal(reasonOf(full(point("x".repeat(901)))), "invalid-shape");
-  assert.equal(reasonOf(full(...Array.from({ length: 6 }, () => point("Tell Facilities.")))), "invalid-shape");
+  // Up to eight points, one for each passage that can be sent (check-14, as in the quality pass; it was five).
+  assert.equal(reasonOf(full(...Array.from({ length: 9 }, () => point("Tell Facilities.")))), "invalid-shape");
   assert.equal(reasonOf(reply({ supported: "none", points: [], not_covered: "" })), "no-support");
 });
 
@@ -343,12 +345,75 @@ test("numbers written with separators or as words in the documents still match",
   assert.ok(!ok("Report within 48 hours."));
 });
 
+// answers-202: safety figures are mostly time, distance, temperature and
+// weight. The right number with the wrong unit is held back. Invented
+// Northfield text, written by Claude.
+test("[answers-202] a safety figure with the wrong unit is held back", () => {
+  const sent = [
+    passage(
+      "P1",
+      "At the Northfield eyewash station, flush the eyes for at least 15 minutes. Keep ladders 36 feet from the 1979 boiler. Do not lift more than 50 pounds alone. Water above 120 degrees Fahrenheit scalds. Call 555-0142 after 2 hrs. Store 5 gallons of rinse water, 3 liters of saline, 8 ounces of soap, 20 kilograms of sand and 4 lbs. of absorbent at 10 yards, 6 inches, 2 meters, 30 centimeters and 1 mile from the gate; wait 45 seconds.",
+    ),
+  ];
+  const reason = (text: string) => {
+    const r = checkReply(full(point(text)), "What applies?", sent);
+    return r.ok ? "ok" : r.reason;
+  };
+  // The finding's cases: the passage's number with another unit.
+  assert.equal(reason("Flush eyes for 15 seconds."), "unsupported-number");
+  assert.equal(reason("Keep ladders 36 inches from the boiler."), "unsupported-number");
+  assert.equal(reason("Do not lift more than 50 kilograms alone."), "unsupported-number");
+  assert.equal(reason("Water above 120 degrees Celsius scalds."), "unsupported-number");
+  assert.equal(reason("Store 5 liters of rinse water."), "unsupported-number");
+  assert.equal(reason("Store 3 gallons of saline."), "unsupported-number");
+  assert.equal(reason("Keep sand 10 meters from the gate."), "unsupported-number");
+  assert.equal(reason("Wait 45 minutes."), "unsupported-number");
+  assert.equal(reason("Keep 30 inches clear."), "unsupported-number");
+  assert.equal(reason("Store 8 pounds of soap."), "unsupported-number");
+  // Guards: the same figure with the passage's unit, spelled out or
+  // abbreviated, still passes.
+  assert.equal(reason("Flush the eyes for at least 15 minutes."), "ok");
+  assert.equal(reason("Keep ladders 36 feet (36 ft) from the boiler."), "ok");
+  assert.equal(reason("Do not lift more than 50 lbs alone."), "ok");
+  assert.equal(reason("Water above 120 degrees scalds."), "ok");
+  assert.equal(reason("Water above 120 degrees F scalds."), "ok");
+  assert.equal(reason("Call 555-0142 after 2 hours."), "ok");
+  assert.equal(reason("Store 5 gal of rinse water, 3 liters of saline, 8 oz of soap, 20 kg of sand and 4 pounds of absorbent."), "ok");
+  assert.equal(reason("Keep them 10 yards, 6 inches, 2 meters, 30 cm and 1 mile from the gate; wait 45 sec."), "ok");
+});
+
 test("quotes and contact details must be in the cited passage", () => {
   assert.equal(reasonOf(full(point('The procedure says "wear a respirator at all times."'))), "unsupported-quote");
   assert.equal(reasonOf(full(point('See the "Northfield Mold Response Procedure" for details.'))), "ok");
   assert.equal(reasonOf(full(point("Email safety@northfield.example."))), "unsupported-contact");
   assert.equal(reasonOf(full(point("Email facilities@northfield.example."))), "ok");
   assert.equal(reasonOf(full(point("See https://northfield.example/mold for the form."))), "unsupported-contact");
+});
+
+test("safety-202: a quote that leaves off the passage's \"Do not\" is not verbatim", () => {
+  const sodium = [
+    passage("P1", "Northfield rule, 1979: Do not use water on a sodium fire. Call 555-0142 for the fire team."),
+  ];
+  const twice = [
+    passage("P1", "Never use water on a sodium fire. Staff may use water on a paper fire."),
+  ];
+  const reason = (text: string, sent = sodium) => {
+    const r = checkReply(full(point(text)), "What applies?", sent);
+    return r.ok ? "ok" : r.reason;
+  };
+  // The problem: the cut-off quote turns the prohibition into an instruction.
+  assert.equal(reason('The procedure says "use water on a sodium fire".'), "unsupported-quote");
+  assert.equal(reason('The rule: "use water on a sodium fire."'), "unsupported-quote");
+  // Guards: the whole rule, or the negation kept outside the quote, still pass.
+  assert.equal(reason('The procedure says "Do not use water on a sodium fire".'), "ok");
+  assert.equal(reason('The procedure says not to "use water on a sodium fire".'), "ok");
+  assert.equal(reason('Staff must never "use water on a sodium fire".'), "ok");
+  assert.equal(reason('The fire team number is in "Call 555-0142 for the fire team".'), "ok");
+  // A quote found once with and once without a negation before it holds.
+  assert.equal(reason('Staff "may use water on a paper fire".', twice), "ok");
+  assert.equal(reason('The sheet says "use water on a paper fire".', twice), "ok");
+  // A quote that is not in the passage at all still fails as before.
+  assert.equal(reason('The procedure says "use foam on a sodium fire".'), "unsupported-quote");
 });
 
 test("the note about what is missing cannot carry new facts", () => {
@@ -387,7 +452,9 @@ test("a checked reply becomes an answer that shows the exact passage and its pag
   // What the model was sent.
   assert.equal(model.calls.length, 1);
   assert.equal(model.calls[0].system, WRITER_SYSTEM);
-  assert.equal(model.calls[0].schema, WRITER_SCHEMA);
+  // The schema allows exactly the tags that were sent (see tests/backlog/check-schema.test.ts).
+  const tags = [...model.calls[0].user.matchAll(/<passage tag="(P\d)"/g)].map((m) => m[1]);
+  assert.deepEqual(model.calls[0].schema, writerSchema(tags));
   assert.match(model.calls[0].user, /<passage tag="P1" document="Northfield Mold Response Procedure"/);
   assert.ok(model.calls[0].user.includes(MOLD_QUESTION));
 });
@@ -486,7 +553,9 @@ test("a tested source guide keeps its answer when the closest passage is a bundl
 });
 
 test("when a guide matches but the closest passage is an uploaded one, the uploaded document is used", async () => {
-  const question = "Who does the supervisor call when an employee is admitted to a hospital?";
+  // The hospitalization guide needs a question about reporting since November
+  // 26, 2026; "Who does the supervisor call when ..." no longer reaches it.
+  const question = "Who does the supervisor report to when an employee is admitted to a hospital?";
   assert.equal(answerFromTopics(question, undefined, CATALOG).method, "source-guide");
   const model = fake(full(point("The supervisor calls Risk Management the same day.", ["P1"], "Who to call")));
   const { answer } = await answerWithTrace(question, undefined, CATALOG, model.transport);

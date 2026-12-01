@@ -43,3 +43,34 @@ test("the rewrite keeps pg's TLS settings identical and emits no warning", async
     process.off("warning", listen);
   }
 });
+
+// database-304: an idle-client error logs its code (SQLSTATE or socket code),
+// never the driver message or the connection string.
+test("an idle connection error logs its code and never the message or connection string", async () => {
+  const { createPool } = await import("../src/lib/db/pool");
+  const secretUrl = "postgresql://northfield:pw1979@127.0.0.1:9/northfield";
+  const pool = createPool(secretUrl);
+  const logged: unknown[][] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => void logged.push(args);
+  try {
+    const cases: [unknown, string][] = [
+      [Object.assign(new Error(`terminating connection ${secretUrl} call 555-0142`), { code: "57P01" }), "57P01"],
+      [Object.assign(new Error("read ECONNRESET northfield-db:pw1979"), { code: "ECONNRESET" }), "ECONNRESET"],
+      [new Error(`no code ${secretUrl}`), "unknown"],
+      [Object.assign(new Error("odd"), { code: `x ${secretUrl}` }), "unknown"],
+    ];
+    for (const [err, code] of cases) pool.emit("error", err);
+    assert.equal(logged.length, cases.length);
+    logged.forEach((args, i) => {
+      const text = JSON.stringify(args);
+      assert.equal(args[0], "An idle database connection failed.");
+      assert.deepEqual(args[1], { code: cases[i][1] });
+      for (const leak of ["pw1979", "northfield", "555-0142", "terminating", "postgresql://"])
+        assert.ok(!text.includes(leak), `log must not hold ${leak}: ${text}`);
+    });
+  } finally {
+    console.error = original;
+    await pool.end();
+  }
+});

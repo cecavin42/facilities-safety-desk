@@ -111,3 +111,50 @@ test("sign-in counts as configured exactly when authOptions can build", () => {
     false,
   );
 });
+test("wiring-507: a sign-in address authOptions refuses is not counted as configured", () => {
+  const production = {
+    NODE_ENV: "test",
+    BETTER_AUTH_SECRET: "northfield-1979-secret-only-".repeat(2),
+    BETTER_AUTH_URL: "https://desk.northfield.invalid",
+    VERCEL_ENV: "production",
+  } as NodeJS.ProcessEnv;
+  // Addresses authOptions refuses: text that is not an address, a user name
+  // and password in the address, http on a host that is not this computer,
+  // and another protocol.
+  for (const BETTER_AUTH_URL of [
+    "not a url",
+    "https://facilities:pw1979@desk.northfield.invalid",
+    "http://desk.northfield.invalid",
+    "ftp://127.0.0.1",
+  ]) {
+    const env = { ...production, BETTER_AUTH_URL };
+    assert.equal(signInConfigured(env), false, BETTER_AUTH_URL);
+    const saved = { ...process.env };
+    Object.assign(process.env, env);
+    const pool = new Pool();
+    try {
+      assert.throws(
+        () => authOptions(pool),
+        /Authentication requires HTTPS/,
+        BETTER_AUTH_URL,
+      );
+    } finally {
+      for (const key of Object.keys(env))
+        if (saved[key] === undefined) delete process.env[key];
+        else process.env[key] = saved[key];
+      void pool.end();
+    }
+  }
+  // Guards: HTTPS, and http on this computer, stay configured.
+  for (const BETTER_AUTH_URL of [
+    "https://desk.northfield.invalid",
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+    "http://[::1]:3000",
+  ])
+    assert.equal(
+      signInConfigured({ ...production, BETTER_AUTH_URL }),
+      true,
+      BETTER_AUTH_URL,
+    );
+});

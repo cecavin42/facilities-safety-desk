@@ -7,6 +7,10 @@ import {
   encryptBackup,
   decryptBackup,
   restore,
+  assertTablesFit,
+  assertSnapshotFits,
+  BACKUP_TABLE_LIMIT,
+  BACKUP_SNAPSHOT_LIMIT,
 } from "./backup-lib";
 async function main() {
   if (existsSync(".env.local")) process.loadEnvFile(".env.local");
@@ -37,6 +41,9 @@ async function main() {
   const pool = new Pool({ connectionString: process.env.DATABASE_URL });
   try {
     const data = await snapshot(pool);
+    // A back-up that could not be written or restored is refused, naming the table.
+    assertTablesFit(data, BACKUP_TABLE_LIMIT, "No back-up was written.");
+    assertSnapshotFits(data, BACKUP_SNAPSHOT_LIMIT, "No back-up was written.");
     await mkdir(".local/backups", { recursive: true });
     const file = `.local/backups/facilities-${new Date().toISOString().replace(/[:.]/g, "-")}.json.enc`;
     await writeFile(file, encryptBackup(data, key), {

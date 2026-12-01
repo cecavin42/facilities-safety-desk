@@ -4,13 +4,23 @@
 // provider and the stored vectors are passed in, so this file can be tested
 // with a stand-in.
 //
-// The result only ever adds to keyword search (see retrieveCandidates in
-// ../search.ts). Whenever it cannot be trusted for a question (no provider, a
-// passage without a vector, a failed or slow call), semanticRanking returns
-// undefined and the caller ranks by keywords exactly as before.
+// The result is fused with the keyword ranking (see retrieveCandidates in
+// ../search.ts), which reorders the list before it is cut: a passage found by
+// meaning can take a keyword passage's place, and when several passages are on
+// both lists, even the first keyword passage can drop out of the few shown.
+// On the page, whether anything is shown stays a keyword decision; the
+// passages sent to the model may be found by meaning alone.
+// Whenever it cannot be trusted for a question (no provider, a passage
+// without a vector, a failed or slow call), semanticRanking returns undefined
+// and the caller ranks by keywords exactly as before.
 import { createHash } from "node:crypto";
 import { sharesAWord, type SemanticRanking } from "../search";
-import { eligiblePassages, type Catalog } from "../source-types";
+import {
+  eligiblePassages,
+  readableText,
+  type Catalog,
+  type SourcePassage,
+} from "../source-types";
 
 export type EmbeddingKind = "query" | "document";
 export type Embedded = { vectors: Float32Array[]; tokens: number };
@@ -83,6 +93,16 @@ const remembered = new WeakMap<SemanticSearch, Map<string, Float32Array>>();
 // that is down costs one question a short wait and not every question.
 const PAUSE_MS = 30_000;
 
+// The question as a cache key: case and spacing do not make it a new
+// question. Only for keys; the model and the log get the text as typed.
+export function questionKey(question: string): string {
+  return question
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .replace(/ (?=[?.!,;:])/g, "")
+    .trim();
+}
+
 async function questionVector(
   question: string,
   search: SemanticSearch,
@@ -90,7 +110,8 @@ async function questionVector(
 ): Promise<Float32Array | undefined> {
   let memory = remembered.get(search);
   if (!memory) remembered.set(search, (memory = new Map()));
-  const hit = memory.get(question);
+  const key = questionKey(question);
+  const hit = memory.get(key);
   if (hit) return hit;
   if ((paused.get(search) ?? 0) > Date.now()) return undefined;
   try {
@@ -102,13 +123,15 @@ async function questionVector(
     );
     const vector = vectors.length === 1 ? unitVector(vectors[0]) : undefined;
     if (!vector) throw new EmbeddingError("bad-response");
-    memory.set(question, vector);
+    memory.set(key, vector);
     if (memory.size > 200) memory.delete(memory.keys().next().value!);
     return vector;
   } catch (error) {
-    // The person closing the page is not the provider's fault.
+    // The person closing the page is not the provider's fault, and a refusal
+    // of this one question's text says nothing about the next question.
     if (!signal?.aborted) {
-      paused.set(search, Date.now() + PAUSE_MS);
+      if (!(error instanceof EmbeddingError && error.reason === "bad-request"))
+        paused.set(search, Date.now() + PAUSE_MS);
       console.warn(
         `[assistant] semantic search fell back to keywords: ${error instanceof EmbeddingError ? error.reason : "error"}`,
       );
@@ -117,23 +140,71 @@ async function questionVector(
   }
 }
 
+const storePaused = new WeakMap<SemanticSearch, number>();
+const loading = new WeakMap<
+  SemanticSearch,
+  { version: string; load: Promise<Map<string, Float32Array> | undefined> }
+>();
+
+// The stored vectors, within the same time limit as the question's embedding.
+// A slow load is not cancelled: it goes on in the background (one at a time),
+// so a later question finds it done. A failed load leaves the store alone for
+// PAUSE_MS, like a failed provider.
+async function storedVectors(
+  catalog: Catalog,
+  search: SemanticSearch,
+  signal?: AbortSignal,
+): Promise<Map<string, Float32Array> | undefined> {
+  if (signal?.aborted) return undefined;
+  if ((storePaused.get(search) ?? 0) > Date.now()) return undefined;
+  let pending = loading.get(search);
+  if (!pending || pending.version !== catalog.version) {
+    const load = search
+      .vectors(catalog)
+      .catch(() => {
+        storePaused.set(search, Date.now() + PAUSE_MS);
+        console.warn("[assistant] semantic search fell back to keywords: store");
+        return undefined;
+      })
+      .finally(() => {
+        if (loading.get(search) === pending) loading.delete(search);
+      });
+    pending = { version: catalog.version, load };
+    loading.set(search, pending);
+  }
+  const limit = AbortSignal.timeout(search.timeoutMs);
+  const stop = signal ? AbortSignal.any([signal, limit]) : limit;
+  let onStop!: () => void;
+  const stopped = new Promise<undefined>((resolve) => {
+    onStop = () => resolve(undefined);
+    stop.addEventListener("abort", onStop, { once: true });
+  });
+  try {
+    const vectors = await Promise.race([pending.load, stopped]);
+    // The person closing the page is not the store's fault.
+    if (!vectors && limit.aborted && !signal?.aborted)
+      console.warn("[assistant] semantic search fell back to keywords: store-slow");
+    return vectors;
+  } finally {
+    stop.removeEventListener("abort", onStop);
+  }
+}
+
 export async function semanticRanking(
   question: string,
   catalog: Catalog,
   search: SemanticSearch,
   signal?: AbortSignal,
+  // eligiblePassages for the same question and catalog, when the caller has
+  // already worked them out.
+  given?: SourcePassage[],
 ): Promise<SemanticRanking | undefined> {
-  const eligible = eligiblePassages(question, catalog);
+  const eligible = given ?? eligiblePassages(question, catalog);
   // A greeting, or a question none of whose words occur in the documents, is
   // not sent to the provider at all.
   if (!eligible.length || !sharesAWord(question, eligible)) return undefined;
-  let vectors: Map<string, Float32Array>;
-  try {
-    vectors = await search.vectors(catalog);
-  } catch {
-    console.warn("[assistant] semantic search fell back to keywords: store");
-    return undefined;
-  }
+  const vectors = await storedVectors(catalog, search, signal);
+  if (!vectors) return undefined;
   // One passage without a vector could never be found by meaning, and the
   // ranking would quietly favor the rest. Keyword search treats every passage
   // alike, so it answers alone until the index is complete.
@@ -143,8 +214,15 @@ export async function semanticRanking(
   const scored: { id: string; similarity: number }[] = [];
   for (const passage of eligible) {
     const stored = vectors.get(passage.id)!;
-    // Vectors of another size were made by another model.
-    if (stored.length !== vector.length) return undefined;
+    // Vectors of another size were made by another model: a provider failure
+    // like any other, so the provider is left alone for a while.
+    if (stored.length !== vector.length) {
+      paused.set(search, Date.now() + PAUSE_MS);
+      console.warn(
+        "[assistant] semantic search fell back to keywords: vector size",
+      );
+      return undefined;
+    }
     if (passage.text.length >= MIN_PASSAGE_CHARS)
       scored.push({ id: passage.id, similarity: similarity(vector, stored) });
   }
@@ -157,9 +235,22 @@ export async function semanticRanking(
   };
 }
 
-// The text that is embedded for a passage.
+// Whether a question can be sent to the provider with the index as it is.
+// semanticRanking sends a question once every passage eligible for it has a
+// vector, and a question may search only part of the catalog (a phone number
+// searches the uploaded documents only). So one indexed active passage is
+// enough; only with none at all can nothing be sent. The page shows its
+// "your question is sent to ..." notice on this (finding ux-206).
+export async function questionsMayBeSent(catalog: Catalog, search: SemanticSearch) {
+  const vectors = await search.vectors(catalog);
+  return catalog.passages.some((p) => vectors.has(p.id));
+}
+
+// The text that is embedded for a passage. It is cleaned here, the same way
+// the catalog cleans what is searched, so a caller that forgets to clean
+// still stores a vector whose fingerprint matches (robustness-504).
 export function passageText(text: string) {
-  return text;
+  return readableText(text);
 }
 
 const STAND_IN_STOP = new Set(

@@ -6,18 +6,22 @@ import { pageUser } from "@/lib/server-access";
 import { claudeSettings } from "@/lib/assistant/claude-settings";
 import { embeddingSettings } from "@/lib/assistant/embedding-settings";
 import { configuredSemantic } from "@/lib/assistant/semantic-search";
+import { questionsMayBeSent } from "@/lib/assistant/semantic";
 import type { Catalog } from "@/lib/source-types";
-// Who a question is sent to for search by meaning, or undefined while that
-// search is not in use: switched off, or switched on but not every active
-// passage has its embedding yet (keyword search then answers alone and
-// nothing is sent).
+import type { Metadata } from "next";
+
+export const metadata: Metadata = { title: "Safety assistant" };
+
+// Who a question is sent to for search by meaning, or undefined while no
+// question can be sent: switched off, or switched on with no active passage
+// embedded yet. A partly built index still sends some questions (those whose
+// passages are all embedded), so it keeps the notice (finding ux-206).
 async function meaningSearch(catalog: Catalog) {
   const search = configuredSemantic();
   const settings = embeddingSettings();
   if (!search || !settings.on) return undefined;
   try {
-    const indexed = (await search.vectors(catalog)).size;
-    return indexed === catalog.passages.length ? settings.provider : undefined;
+    return (await questionsMayBeSent(catalog, search)) ? settings.provider : undefined;
   } catch {
     return undefined;
   }

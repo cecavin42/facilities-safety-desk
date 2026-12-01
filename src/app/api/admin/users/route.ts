@@ -7,7 +7,9 @@ import {
   HttpError,
 } from "@/lib/server-access";
 import { database } from "@/lib/database";
-import { auth } from "@/lib/auth";
+import { createAccount } from "./create";
+const libraryEmail =
+  /^(?:[A-Za-z0-9_'+\-]+\.)*[A-Za-z0-9_'+\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\-]*\.)+[A-Za-z]{2,}$/;
 export async function GET(request: Request) {
   try {
     await requireUser(request, true);
@@ -42,25 +44,17 @@ export async function POST(request: Request) {
         "Enter a name, email, allowed role and password of 15–128 characters.",
       );
     const email = body.email.trim().toLowerCase();
-    if (
-      (await database().query('SELECT id FROM "user" WHERE email=$1', [email]))
-        .rowCount
-    )
-      throw new HttpError("An account with that email already exists.", 409);
-    const created = await auth().api.createUser({
-      headers: request.headers,
-      body: {
-        name: body.name.trim(),
-        email,
-        password: body.password,
-        role: body.role as "user" | "admin",
-      },
+    // The sign-in library's own address rule (zod's email), kept now that the
+    // route writes the account itself (wiring-402).
+    if (!libraryEmail.test(email))
+      throw new HttpError("Enter a valid email address.");
+    const id = await createAccount(actor, {
+      name: body.name.trim(),
+      email,
+      password: body.password,
+      role: body.role as string,
     });
-    await database().query(
-      "INSERT INTO audit_log(actor_id,action,target_id) VALUES($1,'account.created',$2)",
-      [actor.id, created.user.id],
-    );
-    return json({ id: created.user.id }, 201);
+    return json({ id }, 201);
   } catch (error) {
     return failure(error);
   }

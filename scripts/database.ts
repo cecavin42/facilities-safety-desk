@@ -1,17 +1,23 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import { transaction } from "../src/lib/db/repository";
 import { DOCUMENTS, PASSAGES } from "../src/lib/assistant/topics";
 import { seedQuestions, seedRecords } from "../src/lib/seed";
 
 export async function migrate(pool: Pool) {
+  await transaction(pool, applyMigrations);
+}
+
+// Runs inside the caller's open transaction, so restore() can roll the schema
+// back together with the rows (database-501).
+export async function applyMigrations(client: PoolClient) {
   const directory = path.resolve("db/migrations");
   const files = (await readdir(directory))
     .filter((f) => f.endsWith(".sql"))
     .sort();
-  await transaction(pool, async (client) => {
+  {
     await client.query("SELECT pg_advisory_xact_lock(5563, 1)");
     await client.query(
       "CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, checksum text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())",
@@ -38,7 +44,7 @@ export async function migrate(pool: Pool) {
         [file, checksum],
       );
     }
-  });
+  }
 }
 
 // Insert the original demo once. Reruns never reset shared records or status changes.
@@ -86,25 +92,63 @@ export async function seed(pool: Pool, today = new Date()) {
   });
 }
 
-export async function seedSources(pool: Pool) {
-  for (const d of DOCUMENTS) {
-    const passages = PASSAGES.filter((p) => p.docId === d.id);
-    await pool.query(
-      "INSERT INTO source_versions(id,document_id,version,title,publisher,revision,source_url,scope,credit,origin,state,passages,content_hash,activated_at) VALUES($1,$2,1,$3,$4,$5,$6,$7,$8,'bundled','active',$9,$10,now()) ON CONFLICT DO NOTHING",
-      [
-        randomUUID(),
-        d.id,
-        d.title,
-        d.owner,
-        d.dated,
-        d.url,
-        d.id.startsWith("tn-")
-          ? "Tennessee reporting rule"
-          : "Federal forklift standard",
-        d.credit,
-        JSON.stringify(passages),
-        createHash("sha256").update(JSON.stringify(passages)).digest("hex"),
-      ],
-    );
+// A bundled regulation is stored once, as active version 1. When the code's
+// copy changes later (a correction, or a passage a new guide cites), the new
+// text is added as a draft version and the log says so: a version the
+// organisation has reviewed is never replaced without a word, and the change
+// answers once a Safety manager activates the draft in the Source library.
+export async function seedSources(
+  pool: Pool,
+  documents: readonly (typeof DOCUMENTS)[number][] = DOCUMENTS,
+  passages: readonly (typeof PASSAGES)[number][] = PASSAGES,
+) {
+  for (const d of documents) {
+    const own = JSON.stringify(passages.filter((p) => p.docId === d.id));
+    const hash = createHash("sha256").update(own).digest("hex");
+    const values = [
+      randomUUID(),
+      d.id,
+      d.title,
+      d.owner,
+      d.dated,
+      d.url,
+      d.id.startsWith("tn-")
+        ? "Tennessee reporting rule"
+        : "Federal forklift standard",
+      d.credit,
+      own,
+      hash,
+    ];
+    await transaction(pool, async (client) => {
+      // The Source library's lock: an upload or activation waits for this.
+      await client.query("SELECT pg_advisory_xact_lock(5563,4)");
+      const { rows } = await client.query(
+        "SELECT version,state,content_hash FROM source_versions WHERE document_id=$1 ORDER BY version",
+        [d.id],
+      );
+      if (!rows.length) {
+        await client.query(
+          "INSERT INTO source_versions(id,document_id,version,title,publisher,revision,source_url,scope,credit,origin,state,passages,content_hash,activated_at) VALUES($1,$2,1,$3,$4,$5,$6,$7,$8,'bundled','active',$9,$10,now()) ON CONFLICT DO NOTHING",
+          values,
+        );
+        return;
+      }
+      const same = rows.find((r) => r.content_hash === hash);
+      if (same) {
+        if (same.state === "draft")
+          console.warn(
+            `[sources] The bundled text of "${d.title}" is draft version ${same.version}, waiting for review in the Source library.`,
+          );
+        return;
+      }
+      const version = Number(rows.at(-1)!.version) + 1;
+      await client.query(
+        "INSERT INTO source_versions(id,document_id,version,title,publisher,revision,source_url,scope,credit,origin,state,passages,content_hash) VALUES($1,$2,$11,$3,$4,$5,$6,$7,$8,'bundled','draft',$9,$10) ON CONFLICT DO NOTHING",
+        [...values, version],
+      );
+      console.warn(
+        `[sources] The bundled text of "${d.title}" changed: it was added as draft version ${version}. Review and activate it in the Source library; until then the stored version answers.`,
+      );
+    });
   }
 }

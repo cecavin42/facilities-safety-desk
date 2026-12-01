@@ -3,9 +3,55 @@ import { useEffect, useState } from "react";
 import Image from "next/image";
 import QRCode from "qrcode";
 import { api } from "@/lib/client-api";
+import { signOut } from "./SessionUser";
+// Hidden only once loading finished cleanly where MFA is off and the account has none;
+// while loading, or when the security check failed, the section stays so its text shows.
+export function twoFactorSectionHidden(s: {
+  loading: boolean;
+  available: boolean;
+  enabled: boolean;
+  error: string;
+}) {
+  return !s.loading && !s.error && !s.available && !s.enabled;
+}
+// The key inside the set-up address, in groups of four, for people who type
+// it into their app instead of scanning the picture. Empty when there is none.
+export function setupKey(totpURI: string) {
+  let secret = "";
+  try {
+    secret = new URL(totpURI).searchParams.get("secret") || "";
+  } catch {
+    return "";
+  }
+  return secret.replace(/=+$/, "").match(/.{1,4}/g)?.join(" ") ?? "";
+}
+// Authenticator changes need a recent sign-in (requireFreshUser); say so before
+// the person types the password, not after.
+export function SignInAgainNotice() {
+  const [error, setError] = useState("");
+  return (
+    <div className="mt-4 rounded-lg bg-amber-50 p-4 text-sm leading-7">
+      <p>
+        For safety, sign in again first. Authenticator changes need a sign-in
+        from the last 15 minutes.
+      </p>
+      <button
+        type="button"
+        className="btn-secondary mt-2"
+        onClick={() => void signOut().catch((e) => setError(e.message))}
+      >Sign out</button>
+      {error && (
+        <p role="alert" className="mt-2 text-red-800">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
 export default function TwoFactorSettings() {
   const [enabled, setEnabled] = useState(false);
   const [available, setAvailable] = useState(false);
+  const [fresh, setFresh] = useState(true);
   const [loading, setLoading] = useState(true);
   const [password, setPassword] = useState("");
   const [code, setCode] = useState("");
@@ -18,12 +64,13 @@ export default function TwoFactorSettings() {
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   useEffect(() => {
-    void api<{ enabled: boolean; available: boolean }>(
+    void api<{ enabled: boolean; available: boolean; fresh?: boolean }>(
       "/api/account/security",
     )
       .then((r) => {
         setEnabled(r.enabled);
         setAvailable(r.available);
+        setFresh(r.fresh !== false);
       })
       .catch((e) => setError(e.message))
       .finally(() => setLoading(false));
@@ -78,7 +125,7 @@ export default function TwoFactorSettings() {
       setEnabled(true);
       setCode("");
       setMessage(
-        "Authenticator protection is enabled. Save the recovery codes privately before leaving this page.",
+        "Authenticator protection is enabled. Save the backup codes privately before leaving this page.",
       );
     } catch (e) {
       setError(
@@ -89,18 +136,22 @@ export default function TwoFactorSettings() {
     }
   }
   // Held back for now: shown only where MFA is switched on, or to an account that already has it.
-  if (!available && !enabled) return null;
+  if (twoFactorSectionHidden({ loading, available, enabled, error })) return null;
+  const settingsKnown = available || enabled;
   return (
     <section className="mt-8 border-t border-slate-200 pt-7">
       <h2 className="text-xl font-semibold">Authenticator protection</h2>
       <p className="mt-2 text-sm leading-7 text-slate-600">
         {loading
           ? "Checking security settings…"
-          : enabled
+          : !settingsKnown
+            ? "Security settings could not be checked."
+            : enabled
             ? "Enabled. Sign-in requires a code from your authenticator app or an unused backup code."
             : "Add a second factor with an authenticator app. Recommended for safety managers and administrators."}
       </p>
-      {!setup && !loading && (
+      {settingsKnown && !setup && !loading && !fresh && <SignInAgainNotice />}
+      {settingsKnown && !setup && !loading && fresh && (
         <form onSubmit={begin} className="mt-4 space-y-3">
           <label className="block text-sm font-semibold">
             Current password for security changes
@@ -111,7 +162,7 @@ export default function TwoFactorSettings() {
               onChange={(e) => setPassword(e.target.value)}
               autoComplete="current-password"
               required
-              disabled={busy}
+              readOnly={busy}
             />
           </label>
           <button className="btn-secondary" disabled={busy}>
@@ -135,6 +186,26 @@ export default function TwoFactorSettings() {
                   height={220}
                   unoptimized
                 />
+              )}
+              {setupKey(setup.totpURI) && (
+                <div className="text-sm">
+                  <p>Or type this key into your app (a time-based key):</p>
+                  <p className="mt-1 select-all break-all font-mono">
+                    {setupKey(setup.totpURI)}
+                  </p>
+                  <button
+                    type="button"
+                    className="text-action mt-1"
+                    onClick={() =>
+                      void navigator.clipboard
+                        ?.writeText(setupKey(setup.totpURI).replace(/ /g, ""))
+                        .then(() => setMessage("Key copied."))
+                        .catch(() => setError("The key could not be copied. Select it and copy it instead."))
+                    }
+                  >
+                    Copy key
+                  </button>
+                </div>
               )}
               <form onSubmit={verify} className="space-y-3">
                 <label className="block text-sm">

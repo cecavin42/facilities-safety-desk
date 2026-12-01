@@ -1,13 +1,23 @@
-import { toCsv } from "./csv";
+import { downloadText, toCsv } from "./csv";
+import { api } from "./client-api";
 import { FIELD_LABELS, FORM_FIELDS, type IncidentRecord } from "./options";
 
 export const CSV_HEADER = [...FORM_FIELDS];
 
 export function recordsToCsv(records: IncidentRecord[]): string {
+  // A Safety manager's copy also says which account filed each report.
+  const withAccount = records.some((r) => r.enteredBy !== undefined);
   const header = ["id", "status", "createdAt", ...FORM_FIELDS];
+  if (withAccount) header.push("enteredBy");
   return toCsv(
     header,
-    records.map((r) => [r.id, r.status, r.createdAt, ...FORM_FIELDS.map((f) => r[f] ?? "")]),
+    records.map((r) => [
+      r.id,
+      r.status,
+      r.createdAt,
+      ...FORM_FIELDS.map((f) => r[f] ?? ""),
+      ...(withAccount ? [r.enteredBy ?? ""] : []),
+    ]),
   );
 }
 
@@ -23,3 +33,19 @@ export function templateCsv(): string {
 }
 
 export const COLUMN_HELP = FORM_FIELDS.map((f) => `${f} (${FIELD_LABELS[f]})`).join(", ");
+
+// safety-501: the file holds reporters' names, e-mails and injury details, so
+// each export is written to the audit log before the download starts.
+export const EXPORT_NOTICE =
+  "The file holds names, e-mails and injury details; store it securely.";
+export async function exportRecords(
+  filename: string,
+  records: IncidentRecord[],
+  from: "records" | "reports",
+) {
+  await api("/api/records/export-log", {
+    method: "POST",
+    body: JSON.stringify({ count: records.length, from }),
+  });
+  downloadText(filename, recordsToCsv(records));
+}

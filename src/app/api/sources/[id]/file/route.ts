@@ -1,5 +1,6 @@
 import { requireUser, failure, HttpError } from "@/lib/server-access";
 import { database } from "@/lib/database";
+import { isSourceId } from "@/lib/admin-check";
 export async function GET(
   request: Request,
   context: { params: Promise<{ id: string }> },
@@ -7,11 +8,7 @@ export async function GET(
   try {
     const user = await requireUser(request);
     const id = (await context.params).id;
-    if (
-      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
-        id,
-      )
-    )
+    if (!isSourceId(id))
       throw new HttpError("Source not found.", 404);
     const {
       rows: [row],

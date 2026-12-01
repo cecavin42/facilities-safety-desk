@@ -11,6 +11,7 @@ const state = globalThis as typeof globalThis & {
   safetyDeskSemantic?: {
     provider: EmbeddingProvider;
     timeoutMs: number;
+    settings: string;
     search: SemanticSearch;
   };
 };
@@ -24,10 +25,11 @@ export function configuredSemantic(
   const configured = configuredProvider(env);
   if (!configured) return null;
   const held = state.safetyDeskSemantic;
-  // The provider's id names the model. Compared by name, not by object: each
-  // part of the server may hold its own copy of the provider.
+  // Compared by the settings label (provider, key, address and model), not by
+  // object: each part of the server may hold its own copy of the provider. A
+  // new key or address must not leave the old one in use.
   if (
-    held?.provider.id !== configured.provider.id ||
+    held?.settings !== configured.settings ||
     held.timeoutMs !== configured.timeoutMs
   )
     state.safetyDeskSemantic = {

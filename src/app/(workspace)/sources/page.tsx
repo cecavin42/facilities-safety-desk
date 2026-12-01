@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useCurrentUser } from "@/components/SessionUser";
 import PageHeader from "@/components/PageHeader";
-import { api } from "@/lib/client-api";
+import { api, sendUpload } from "@/lib/client-api";
 type Source = {
   id: string;
   documentId: string;
@@ -65,12 +65,10 @@ export default function SourcesPage() {
     setError("");
     setMessage("");
     try {
-      const r = await fetch("/api/sources/upload", {
-        method: "POST",
-        body: new FormData(form),
-      });
-      const data = await r.json();
-      if (!r.ok) throw new Error(data.error || "Upload failed.");
+      const data = await sendUpload<{ id: string }>(
+        "/api/sources/upload",
+        new FormData(form),
+      );
       form.reset();
       setViewState("draft");
       await load();
@@ -186,7 +184,9 @@ export default function SourcesPage() {
             <p className="text-xs leading-6 text-slate-500 md:col-span-2">
               Text PDF, TXT or Markdown; maximum 4 MB / 100 pages. Scanned PDFs
               need OCR first. Activation makes the version available to all
-              signed-in users and the assistant.
+              signed-in users and the assistant. Uploading needs a sign-in
+              from the last 15 minutes: if it has been longer, sign out and
+              sign in again before you fill in this form.
             </p>
             <button className="btn-primary" disabled={busy}>
               {busy ? "Processing…" : "Upload as draft"}
@@ -196,7 +196,7 @@ export default function SourcesPage() {
       )}
       <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
         <section className="surface overflow-hidden">
-          <div className="border-b p-5">
+          <div className="border-b border-slate-100 p-5">
             <h2 className="font-semibold">
               {admin ? "Source versions" : "Active sources"}
             </h2>
@@ -345,7 +345,8 @@ export default function SourcesPage() {
                   </div>
                   <p className="text-xs leading-6 text-slate-500">
                     Changes are audited. Retired versions remain available here
-                    for review but are excluded from new answers.
+                    for review but are excluded from new answers. Activating
+                    and retiring need a sign-in from the last 15 minutes.
                   </p>
                 </div>
               )}

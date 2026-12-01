@@ -65,6 +65,7 @@ The build command in `vercel.json` runs five steps in order:
 | `007_retire_ut_reference_documents` | Adds nothing. It retires the three University of Tennessee reference documents, so they can no longer support an answer. Nothing is deleted: an administrator still sees them in the Source library as retired |
 | `008_question_log_model_usage` | Five columns on the question log: whether the answer shown was written by the model, which model, how the attempt ended, and the tokens in and out. They stay empty while AI-written answers are off |
 | `009_passage_embeddings` | One table for passage embeddings: the source version, the passage, the embedding model, and the vector as a plain array of numbers. It needs no extension and stays empty while semantic search is off |
+| `010_two_factor_one_per_user` | Adds nothing new. It allows one authenticator (MFA) row per account: duplicates are removed (a verified row is kept), `userId` becomes unique, and the unused index on the encrypted secret is dropped. The table is empty while MFA is switched off |
 
 ## After the merge
 
@@ -163,6 +164,10 @@ Optional, and off until a key is added. Without the key the assistant answers ex
 | `ASSISTANT_CLAUDE_API_KEY` | The API key | Tick **Production**. Tick **Preview** as well when a tester should see AI-written answers on a preview before the merge. Choose **Sensitive** so Vercel never shows the value again |
 | `ASSISTANT_CLAUDE_BASE_URL` | Only when the key came with an address of its own | Must start with `https://`. Leave it out for a key from the Anthropic console |
 | `ASSISTANT_CLAUDE_MODEL` | Optional | The default is `claude-haiku-5-5`, the model the spec names. `claude-opus-5-5` gave fuller answers in the November 15 test and cost about forty times as much per answer (see **Cost**). `claude-sonnet-5-5` is priced at twenty times Haiku and was not measured |
+| `ASSISTANT_CLAUDE_EFFORT` | Optional: `low`, `medium` or `high` | The default is `low`, the effort the **Cost** numbers were measured at. `medium` or `high` lets the model spend more of its 4,096-token output room on thinking, which raises the cost per answer and makes cut-off replies more likely; a cut-off reply is paid for and not shown. Not measured |
+| `ASSISTANT_CLAUDE_TIMEOUT_MS` | Optional: 1000 to 25000 | How long a question waits for the model before the passages are shown without an AI-written answer. The default is 15000 |
+| `ASSISTANT_CLAUDE_DAILY_CALLS_PER_ACCOUNT` | Optional: a whole number from 0 to 1000000 | How many model calls one signed-in account may cause in the last 24 hours. Past it, questions get the passages with a notice instead of an AI-written answer. The default is 200. A value out of range turns AI writing off |
+| `ASSISTANT_CLAUDE_DAILY_CALLS` | Optional: a whole number from 0 to 1000000 | The same limit for all accounts together. The default is 2000 |
 
 Then redeploy: **Deployments**, the latest one, **Redeploy**. A setting applies from the next deployment. The build log then says `Assistant AI writing: on (model claude-haiku-5-5).`
 
@@ -174,7 +179,7 @@ Then redeploy: **Deployments**, the latest one, **Redeploy**. A setting applies 
 
 **The checks on every answer.** Each point must cite a passage that was sent. Every number in a point, with the unit it counts, must be in a passage the point cites. So must every quoted phrase, phone number, email address and link. An answer that fails is not shown.
 
-**Cost.** Measured against the real API on November 15, 2026, with 23 test questions of which 17 reached the model, at the prices read on November 3, 2026. A call used about 5,400 tokens in and 360 out.
+**Cost.** Measured against the real API on November 15, 2026, at effort `low` (the default), with 23 test questions of which 17 reached the model, at the prices read on November 3, 2026. A call used about 5,400 tokens in and 360 out.
 
 | Model | Cost per answer | Per 1,000 answers | Typical wait | Slowest |
 | --- | --- | --- | --- | --- |
@@ -202,7 +207,7 @@ Then redeploy. The build log says `Assistant semantic search: on (voyage:voyage-
 
 **Two things to do in the Atlas account first.** Add a payment method, then switch off **Help Improve Voyage AI Models** under **Organization Settings**. The first 200 million tokens for each model are free and this site needs well under one million, so nothing is charged. But without a payment method the account stays in the free trial tier, whose rate limits are lower (the documentation does not give the numbers), and the switch cannot be changed. The switch decides whether the texts sent may be used to improve Voyage's models. Switch it off before any document that is not public is embedded. On the account used for the November 16 test, the switch was locked until a payment method was added and showed off afterwards.
 
-**The index.** A new upload is embedded when it is uploaded, within 20 seconds; the upload never fails because of it. Whatever is missing is tried again when the version is activated. Documents that were in the Source library before the key was added are embedded by `npm run embeddings:index`. That command also runs as a step of every Vercel build: it embeds what is missing, takes at most four minutes, prints one line, and never fails the build. Until every active passage has its embedding, the assistant uses keyword search and sends nothing to the provider, and a Safety manager sees "not yet indexed for search by meaning" beside such a document in the Source library. If the build log shows fewer passages indexed than there are, redeploy to continue; nothing made is lost.
+**The index.** A new upload is embedded when it is uploaded, within 20 seconds; the upload never fails because of it. Whatever is missing is tried again when the version is activated. Documents that were in the Source library before the key was added are embedded by `npm run embeddings:index`. That command also runs as a step of every Vercel build: it embeds what is missing, takes at most four minutes, prints one line, and never fails the build. Until every active passage has its embedding, the assistant uses keyword search and sends nothing to the provider, and a Safety manager sees "not yet indexed for search by meaning" beside such a document in the Source library. If the build log shows fewer passages indexed than there are, redeploy to continue; nothing made is lost. The exception is a passage the provider refuses on its own: the log names it (`refused by the provider: <passage id>`), every other passage is still indexed, and a redeploy will not add it until that passage's text changes. While such a passage is in an active version, the assistant keeps using keyword search.
 
 **What leaves the site.** To Voyage AI, at upload and at indexing: the text of every passage, including passages of documents that are not public. For each question that passes the scope rules and is not answered by a tested guide: the question. Nothing about the person asking. This is a second outside service. Decide as a team whether that is acceptable for documents that are not public before adding the key.
 

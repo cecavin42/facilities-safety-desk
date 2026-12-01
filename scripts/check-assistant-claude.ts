@@ -201,6 +201,13 @@ async function main() {
       assert.match(r.answer.notice, /unavailable/, mode);
       assert.equal(r.log.model_outcome, outcome);
       assert.equal(r.calls, 1, `${mode}: a failed call must not be retried`);
+      if (mode !== "refuse") {
+        // cost-101: no usage came back, so the tokens are unknown, not 0,
+        // and the row still names the model that was tried.
+        assert.equal(r.log.model, body.model, mode);
+        assert.equal(r.log.input_tokens, null, mode);
+        assert.equal(r.log.output_tokens, null, mode);
+      }
       if (mode === "slow")
         assert.ok(
           r.elapsedMs < stub.state.delayMs,

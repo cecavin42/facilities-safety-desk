@@ -1,3 +1,7 @@
+// robustness-107: every blank line shares this one frozen row, so a file
+// padded with millions of blank lines does not build millions of arrays.
+const BLANK_ROW = Object.freeze([""]) as string[];
+
 export function parseCsv(text: string): string[][] {
   const rows: string[][] = [];
   let row: string[] = [];
@@ -28,8 +32,12 @@ export function parseCsv(text: string): string[][] {
       closedQuote = false;
     } else if (c === "\n" || c === "\r") {
       if (c === "\r" && s[i + 1] === "\n") i++;
-      row.push(field);
-      rows.push(row);
+      if (row.length === 0 && field === "" && !closedQuote)
+        rows.push(BLANK_ROW);
+      else {
+        row.push(field);
+        rows.push(row);
+      }
       row = [];
       field = "";
       closedQuote = false;
@@ -49,6 +57,27 @@ export function parseCsv(text: string): string[][] {
     rows.push(row);
   }
   return rows;
+}
+
+// Excel's plain "CSV (Comma delimited)" is saved in Windows-1252, not UTF-8.
+// Read as UTF-8, a curly apostrophe, a dash or an accent became the
+// replacement mark and was imported that way. A file that is not valid UTF-8
+// is read as Windows-1252 instead, so its characters arrive intact.
+// Node's "windows-1252" decoder reads bytes 0x80-0x9F as Latin-1 control
+// characters (browsers do not), so those 27 characters are mapped here.
+const WINDOWS_1252_HIGH =
+  "€\u0081‚ƒ„…†‡ˆ‰Š‹Œ\u008DŽ\u008F" +
+  "\u0090‘’“”•–—˜™š›œ\u009DžŸ";
+
+export async function readCsvFile(file: Blob): Promise<string> {
+  const bytes = await file.arrayBuffer();
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return new TextDecoder("windows-1252")
+      .decode(bytes)
+      .replace(/[\u0080-\u009F]/g, (c) => WINDOWS_1252_HIGH[c.charCodeAt(0) - 0x80]);
+  }
 }
 
 function escapeField(value: unknown): string {

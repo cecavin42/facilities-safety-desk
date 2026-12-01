@@ -25,7 +25,7 @@ This branch integrates the full-app draft (#6) with the Postgres foundation from
 - Passwords require at least fifteen characters. Sign-in has database-backed rate limiting and an additional per-account attempt limit. The auth secret is generated randomly for local review; there is no default production secret.
 - Requests have JSON size limits, origin checks and server-side validation. Request retries are scoped to the initiating user; importing is transactional and deduplicates on the server.
 - Access changes, account creation, report creation/import and status changes are audited. Audit responses contain neither credentials nor session tokens.
-- Form drafts are scoped to the signed-in account and cleared on sign-out. Records and question statistics are no longer read from localStorage. Old browser data is preserved for deliberate export/import through the earlier draft; it is not automatically assigned to a new account.
+- Form drafts are scoped to the signed-in account and cleared on sign-out. Records and question statistics are no longer read from localStorage. Reports kept in localStorage by the earlier browser-only version are not imported or assigned to any account; sign-out removes them from the browser.
 
 ## Local review
 

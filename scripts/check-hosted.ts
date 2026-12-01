@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { assertSessionCookieAttributes } from "./hosted-cookies";
 async function main() {
   const raw = process.env.FSA_SMOKE_BASE_URL;
   const email = process.env.FSA_SMOKE_EMAIL;
@@ -30,13 +31,7 @@ async function main() {
       "MFA is active. Complete the hosted sign-in and review manually; this script does not bypass MFA.",
     );
   const cookies = login.headers.getSetCookie();
-  assert.ok(
-    cookies.some(
-      (c) =>
-        /httponly/i.test(c) && /secure/i.test(c) && /samesite=lax/i.test(c),
-    ),
-    "Secure session cookie attributes are required.",
-  );
+  assertSessionCookieAttributes(cookies);
   const cookie = cookies.map((c) => c.split(";", 1)[0]).join("; ");
   try {
     const data = await fetch(origin + "/api/data", {

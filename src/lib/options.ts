@@ -62,6 +62,8 @@ export type IncidentRecord = {
   immediateAction: string;
   reporterName: string;
   reporterEmail: string;
+  /** The signed-in account that filed the report (Safety managers only). */
+  enteredBy?: string | null;
 };
 
 export const FORM_FIELDS = [

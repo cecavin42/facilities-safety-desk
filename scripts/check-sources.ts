@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
+import { pageReferenceProblems } from "./page-references";
 import { BASE, Client, localSetup } from "./readiness-client";
+import { cleanUpSources, setSourceState } from "./source-state";
+import { checkRetirementRemovesCitation } from "./source-retirement-check";
 async function main() {
   const { pool, accounts, admin } = await localSetup();
   const results: string[] = [];
@@ -58,15 +61,7 @@ async function main() {
     results.push(
       "Only admins can upload; draft text is invisible to employees and new answers",
     );
-    assert.equal(
-      (
-        await admin.request(`/api/sources/${draft.data.id}`, "PATCH", {
-          state: "active",
-          reviewed: true,
-        })
-      ).status,
-      200,
-    );
+    await setSourceState(admin, draft.data.id, "active");
     const active = await employee.request("/api/ask", "POST", {
       question: query,
     });
@@ -95,10 +90,7 @@ async function main() {
         e.text.includes("Q17"),
       ),
     );
-    await admin.request(`/api/sources/${replacement.data.id}`, "PATCH", {
-      state: "active",
-      reviewed: true,
-    });
+    await setSourceState(admin, replacement.data.id, "active");
     const updated = await employee.request("/api/ask", "POST", {
       question: query,
     });
@@ -119,10 +111,7 @@ async function main() {
     results.push(
       "Draft replacement does not change answers; activation retires the old version and invalidates cached evidence",
     );
-    await admin.request(`/api/sources/${replacement.data.id}`, "PATCH", {
-      state: "retired",
-      reviewed: true,
-    });
+    await setSourceState(admin, replacement.data.id, "retired");
     const retired = await employee.request("/api/ask", "POST", {
       question: query,
     });
@@ -140,25 +129,21 @@ async function main() {
     originalActive = sources.find(
       (s) => s.documentId === "cfr-1910-178" && s.state === "active",
     )!.id;
-    await admin.request(`/api/sources/${originalActive}`, "PATCH", {
-      state: "retired",
-      reviewed: true,
-    });
-    const noFederal = await employee.request("/api/ask", "POST", {
+    const bundledId = originalActive;
+    await checkRetirementRemovesCitation({
       question: "How often does a forklift have to be inspected?",
+      documentId: "cfr-1910-178",
+      ask: async (question) =>
+        (await employee.request("/api/ask", "POST", { question })).data,
+      retire: async () => {
+        await setSourceState(admin, bundledId, "retired");
+      },
     });
-    assert.ok(
-      !noFederal.data.evidence.some(
-        (e: { documentId: string }) => e.documentId === "cfr-1910-178",
-      ),
-    );
     results.push(
       "Retiring a bundled document also disables its static answer-guide citations",
     );
-    await admin.request(`/api/sources/${originalActive}`, "PATCH", {
-      state: "active",
-      reviewed: true,
-    });
+    // Cleared only after the restore answered 200; otherwise finally retries.
+    await setSourceState(admin, originalActive, "active");
     originalActive = undefined;
     const pdf = await readFile("tests/fixtures/source-document.pdf");
     const form = upload("placeholder");
@@ -177,6 +162,11 @@ async function main() {
     assert.equal(parsed.status, 201);
     created.push(parsed.data.id);
     assert.ok(parsed.data.passageCount >= 3);
+    // The fixture has three pages, each saying "fixture page N".
+    const parsedDetail = (
+      await admin.request(`/api/sources/${parsed.data.id}`)
+    ).data;
+    assert.deepEqual(pageReferenceProblems(parsedDetail.passages, 3), []);
     const bad = upload("unused");
     bad.set("file", new Blob(["%PDF-broken"]), "broken.pdf");
     assert.equal(
@@ -231,16 +221,9 @@ async function main() {
     );
     console.log(results.map((r) => "PASS " + r).join("\n"));
   } finally {
-    for (const id of created)
-      await admin.request(`/api/sources/${id}`, "PATCH", {
-        state: "retired",
-        reviewed: true,
-      });
-    if (originalActive)
-      await admin.request(`/api/sources/${originalActive}`, "PATCH", {
-        state: "active",
-        reviewed: true,
-      });
+    const problems = await cleanUpSources(admin, created, originalActive);
+    for (const p of problems) console.error(p);
+    if (problems.length) process.exitCode = 1;
     await pool.end();
   }
 }
