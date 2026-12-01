@@ -119,16 +119,36 @@ test("[slow-path] a slow model is stopped at the question's deadline, not after 
   // Some room for a busy test machine; before the fix it was the full 9 s.
   assert.ok(took < 5000, `the question took ${took} ms with a 2500 ms deadline`);
   assert.equal(requests, 1, "the model was called once");
-  // Logged like any failed call: the model tried, tokens unknown (cost-101).
+  // Logged like any model time-out: the model tried, tokens unknown
+  // (cost-101), and it counts toward the model pause (next test).
   assert.ok(trace);
   assert.equal(trace.model, settings.model);
-  assert.equal(trace.outcome, "out-of-time");
+  assert.equal(trace.outcome, "timeout");
   assert.equal(trace.inputTokens, null);
   assert.equal(trace.outputTokens, null);
   // The person gets the passages with the notice, as after a model time-out.
   assert.equal(answer.notice, UNAVAILABLE);
   assert.ok(answer.evidence.length > 0, "the passages are shown");
   assert.ok(answer.evidence.some((e) => e.id === "nf-mold-1"));
+});
+
+test("[slow-path] a hung model cut by the deadline twice in a row is left alone for the next question, as after two time-outs", async () => {
+  const { transport } = slowModel(9000);
+  for (let i = 0; i < 2; i++) {
+    const { trace } = await withDeadline(Date.now() + 2500, () =>
+      answerWithTrace(MOLD_QUESTION, undefined, CATALOG, transport),
+    );
+    assert.equal(trace?.outcome, "timeout");
+  }
+  assert.equal(requests, 2);
+  const started = Date.now();
+  const { answer, trace } = await withDeadline(Date.now() + 2500, () =>
+    answerWithTrace(MOLD_QUESTION, undefined, CATALOG, transport),
+  );
+  assert.equal(requests, 2, "the third question did not call the model");
+  assert.equal(trace?.outcome, "paused");
+  assert.ok(Date.now() - started < 1000);
+  assert.equal(answer.notice, UNAVAILABLE);
 });
 
 test("[slow-path] with too little time left no model call is made, and the passages answer with the notice", async () => {

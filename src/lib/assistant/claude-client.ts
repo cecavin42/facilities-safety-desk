@@ -40,9 +40,10 @@ export function claudeTransport(
 
   return async (call, signal) => {
     // slow-path: the question's deadline (time-budget.ts) can leave less than
-    // the model's own limit. With too little left no request is sent; a call
-    // cut by the deadline is named "out-of-time", not a model outage, so it
-    // does not start the model pause.
+    // the model's own limit. With too little left no request is sent
+    // ("out-of-time", no model named). A call that was sent and not answered
+    // in the time it was given is a time-out like any other, so a hung model
+    // still starts the model pause after two in a row (service.ts).
     const timeout = waitLimit(settings.timeoutMs);
     const cutByDeadline = timeout < settings.timeoutMs;
     if (cutByDeadline && timeout < MIN_MODEL_MS)
@@ -79,7 +80,7 @@ export function claudeTransport(
       if (error instanceof Anthropic.APIUserAbortError)
         throw failed("aborted");
       if (error instanceof Anthropic.APIConnectionTimeoutError)
-        throw failed(cutByDeadline ? "out-of-time" : "timeout");
+        throw failed("timeout");
       if (error instanceof Anthropic.APIConnectionError)
         throw failed("network");
       if (
