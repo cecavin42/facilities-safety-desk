@@ -205,6 +205,37 @@ async function storedVectors(
   }
 }
 
+// slow-path: what search by meaning has had to leave to keyword search, per
+// search (one per server process in the running app), since the process
+// started.
+type SearchStatus = {
+  // Questions answered by keywords because a passage they may use has no
+  // stored vector.
+  missingVectors: number;
+  lastReason?: string;
+  // The library version whose gap was last said in the server log.
+  saidFor?: string;
+};
+const searchStatus = new WeakMap<SemanticSearch, SearchStatus>();
+function statusOf(search: SemanticSearch): SearchStatus {
+  let seen = searchStatus.get(search);
+  if (!seen) searchStatus.set(search, (seen = { missingVectors: 0 }));
+  return seen;
+}
+export function meaningSearchStatus(search: SemanticSearch) {
+  const seen = searchStatus.get(search);
+  return { missingVectors: seen?.missingVectors ?? 0, lastReason: seen?.lastReason };
+}
+
+// slow-path: how many active passages have no stored vector, for the page a
+// Safety manager reads. Each one turns search by meaning off for every
+// question that may use it. Undefined when none is missing.
+export async function meaningSearchGap(catalog: Catalog, search: SemanticSearch) {
+  const vectors = await search.vectors(catalog);
+  const missing = catalog.passages.filter((p) => !vectors.has(p.id)).length;
+  return missing ? { missing, total: catalog.passages.length } : undefined;
+}
+
 export async function semanticRanking(
   question: string,
   catalog: Catalog,
@@ -223,7 +254,26 @@ export async function semanticRanking(
   // One passage without a vector could never be found by meaning, and the
   // ranking would quietly favor the rest. Keyword search treats every passage
   // alike, so it answers alone until the index is complete.
-  if (eligible.some((p) => !vectors.has(p.id))) return undefined;
+  if (eligible.some((p) => !vectors.has(p.id))) {
+    // slow-path: no longer quiet. Counted for every question, and said in
+    // the server log once per library version, with the passage ids (never
+    // their text). A Safety manager sees the gap on the assistant page
+    // (meaningSearchGap). The answer itself is unchanged.
+    const seen = statusOf(search);
+    seen.missingVectors++;
+    seen.lastReason = "missing-vectors";
+    if (seen.saidFor !== catalog.version) {
+      seen.saidFor = catalog.version;
+      const gap = catalog.passages.filter((p) => !vectors.has(p.id));
+      console.warn(
+        `[assistant] semantic search fell back to keywords: missing-vectors (${gap.length} of ${catalog.passages.length} active passages have no stored vector: ${gap
+          .slice(0, 5)
+          .map((p) => p.id)
+          .join(", ")}${gap.length > 5 ? ", ..." : ""}). Every question that may use one is answered by keyword search until they are indexed.`,
+      );
+    }
+    return undefined;
+  }
   const vector = await questionVector(question, search, signal);
   if (!vector) return undefined;
   const scored: { id: string; similarity: number }[] = [];

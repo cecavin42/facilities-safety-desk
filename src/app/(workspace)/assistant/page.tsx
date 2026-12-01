@@ -3,10 +3,11 @@ import { redirect } from "next/navigation";
 import SafetyAssistant from "@/components/SafetyAssistant";
 import { activeCatalog } from "@/lib/sources";
 import { pageUser } from "@/lib/server-access";
+import { isAdmin } from "@/lib/access";
 import { claudeSettings } from "@/lib/assistant/claude-settings";
 import { embeddingSettings } from "@/lib/assistant/embedding-settings";
 import { configuredSemantic } from "@/lib/assistant/semantic-search";
-import { questionsMayBeSent } from "@/lib/assistant/semantic";
+import { meaningSearchGap, questionsMayBeSent } from "@/lib/assistant/semantic";
 import type { Catalog } from "@/lib/source-types";
 import type { Metadata } from "next";
 
@@ -26,14 +27,30 @@ async function meaningSearch(catalog: Catalog) {
     return undefined;
   }
 }
+// slow-path: for a Safety manager, how many active passages have no stored
+// vector. Each one turns search by meaning off for every question that may
+// use it (keyword search answers alone); the answers do not change.
+async function meaningGap(catalog: Catalog) {
+  const search = configuredSemantic();
+  if (!search) return undefined;
+  try {
+    return await meaningSearchGap(catalog, search);
+  } catch {
+    return undefined;
+  }
+}
 async function AssistantView() {
   if (!(await pageUser())) redirect("/sign-in");
+  // The same signed-in person (pageUser is cached for the request). The page
+  // needs only a sign-in; isAdmin decides only whether the manager line shows.
+  const user = await pageUser();
   const catalog = await activeCatalog();
   return (
     <SafetyAssistant
       ownDocuments={catalog.documents.some((d) => d.origin === "upload")}
       aiWriting={claudeSettings().on}
       meaningSearch={await meaningSearch(catalog)}
+      meaningGap={user && isAdmin(user) ? await meaningGap(catalog) : undefined}
       sources={catalog.documents.map(({ id, title, dated, url }) => ({
         id,
         title,
