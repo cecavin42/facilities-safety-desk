@@ -12,9 +12,10 @@ export const OLLAMA_URL = "http://127.0.0.1:11434";
 // How long one question may wait for its embedding before keyword search
 // answers alone.
 const DEFAULT_TIMEOUT_MS = 2500;
-// Values up to 10000 are accepted; anything above this is held to it, so the
-// embedding wait and the Claude wait (at most 20 s) fit inside the ask
-// route's 30 seconds (cost-301).
+// Values up to 10000 are accepted; anything above this is held to it
+// (cost-301). One question waits up to this long twice (the stored vectors,
+// then its embedding) before the Claude wait (at most 20 s); the question's
+// deadline (time-budget.ts) keeps the sum inside the ask route's 30 seconds.
 export const EMBEDDINGS_TIMEOUT_CAP_MS = 7000;
 
 export type EmbeddingSettings =

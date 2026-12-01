@@ -1,4 +1,5 @@
 import { answerWithLatestCatalog } from "@/lib/assistant/service";
+import { ASK_ANSWER_BUDGET_MS, withDeadline } from "@/lib/assistant/time-budget";
 import {
   requireUser,
   readBody,
@@ -48,6 +49,11 @@ async function modelLimitReached(userId: string): Promise<boolean> {
   }
 }
 export async function POST(request: Request) {
+  // slow-path: one deadline for every outside wait of this question (stored
+  // vectors, the question's embedding, the model), counted from now, so the
+  // answer, its question_log row and the release of its hold are done inside
+  // maxDuration.
+  const deadline = Date.now() + ASK_ANSWER_BUDGET_MS;
   let hold: string | undefined;
   try {
     const user = await requireUser(request);
@@ -77,12 +83,14 @@ export async function POST(request: Request) {
       answer,
       trace,
       catalog: answeredFrom,
-    } = await answerWithLatestCatalog(
-      question,
-      request.signal,
-      catalog,
-      activeCatalog,
-      overLimit ? null : undefined,
+    } = await withDeadline(deadline, () =>
+      answerWithLatestCatalog(
+        question,
+        request.signal,
+        catalog,
+        activeCatalog,
+        overLimit ? null : undefined,
+      ),
     );
     const result = overLimit
       ? {

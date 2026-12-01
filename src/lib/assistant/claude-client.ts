@@ -1,6 +1,7 @@
 import "server-only";
 import { claudeSettings, type ClaudeSettings } from "./claude-settings";
 import { WriterError, type ModelUsage, type Transport } from "./written-answer";
+import { MIN_MODEL_MS, waitLimit } from "./time-budget";
 
 // Room for the model's own reasoning plus a short structured answer. A reply
 // that runs out of room is discarded, never shown half-finished.
@@ -38,6 +39,14 @@ export function claudeTransport(
     }));
 
   return async (call, signal) => {
+    // slow-path: the question's deadline (time-budget.ts) can leave less than
+    // the model's own limit. With too little left no request is sent; a call
+    // cut by the deadline is named "out-of-time", not a model outage, so it
+    // does not start the model pause.
+    const timeout = waitLimit(settings.timeoutMs);
+    const cutByDeadline = timeout < settings.timeoutMs;
+    if (cutByDeadline && timeout < MIN_MODEL_MS)
+      throw new WriterError("out-of-time");
     let loaded: Awaited<ReturnType<typeof load>>;
     try {
       loaded = await load();
@@ -60,7 +69,7 @@ export function claudeTransport(
             format: { type: "json_schema", schema: call.schema },
           },
         },
-        { signal },
+        { signal, timeout },
       );
     } catch (error) {
       // Most specific first. The message text is never read or logged. No
@@ -70,7 +79,7 @@ export function claudeTransport(
       if (error instanceof Anthropic.APIUserAbortError)
         throw failed("aborted");
       if (error instanceof Anthropic.APIConnectionTimeoutError)
-        throw failed("timeout");
+        throw failed(cutByDeadline ? "out-of-time" : "timeout");
       if (error instanceof Anthropic.APIConnectionError)
         throw failed("network");
       if (

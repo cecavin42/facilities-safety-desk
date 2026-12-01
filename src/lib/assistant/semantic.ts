@@ -15,6 +15,7 @@
 // and the caller ranks by keywords exactly as before.
 import { createHash } from "node:crypto";
 import { sharesAWord, type SemanticRanking } from "../search";
+import { waitLimit } from "./time-budget";
 import {
   eligiblePassages,
   readableText,
@@ -114,8 +115,11 @@ async function questionVector(
   const hit = memory.get(key);
   if (hit) return hit;
   if ((paused.get(search) ?? 0) > Date.now()) return undefined;
+  // slow-path: no longer than the question's deadline allows (time-budget.ts).
+  const ms = waitLimit(search.timeoutMs);
+  if (ms <= 0) return undefined;
+  const limit = AbortSignal.timeout(ms);
   try {
-    const limit = AbortSignal.timeout(search.timeoutMs);
     const { vectors } = await search.provider.embed(
       [question],
       "query",
@@ -129,11 +133,17 @@ async function questionVector(
   } catch (error) {
     // The person closing the page is not the provider's fault, and a refusal
     // of this one question's text says nothing about the next question.
+    // A wait cut short by the question's deadline is not the provider's
+    // fault either (slow-path).
+    const outOfTime = ms < search.timeoutMs && limit.aborted;
     if (!signal?.aborted) {
-      if (!(error instanceof EmbeddingError && error.reason === "bad-request"))
+      if (
+        !outOfTime &&
+        !(error instanceof EmbeddingError && error.reason === "bad-request")
+      )
         paused.set(search, Date.now() + PAUSE_MS);
       console.warn(
-        `[assistant] semantic search fell back to keywords: ${error instanceof EmbeddingError ? error.reason : "error"}`,
+        `[assistant] semantic search fell back to keywords: ${outOfTime ? "out-of-time" : error instanceof EmbeddingError ? error.reason : "error"}`,
       );
     }
     return undefined;
@@ -157,6 +167,9 @@ async function storedVectors(
 ): Promise<Map<string, Float32Array> | undefined> {
   if (signal?.aborted) return undefined;
   if ((storePaused.get(search) ?? 0) > Date.now()) return undefined;
+  // slow-path: no longer than the question's deadline allows (time-budget.ts).
+  const ms = waitLimit(search.timeoutMs);
+  if (ms <= 0) return undefined;
   let pending = loading.get(search);
   if (!pending || pending.version !== catalog.version) {
     const load = search
@@ -172,7 +185,7 @@ async function storedVectors(
     pending = { version: catalog.version, load };
     loading.set(search, pending);
   }
-  const limit = AbortSignal.timeout(search.timeoutMs);
+  const limit = AbortSignal.timeout(ms);
   const stop = signal ? AbortSignal.any([signal, limit]) : limit;
   let onStop!: () => void;
   const stopped = new Promise<undefined>((resolve) => {
@@ -183,7 +196,9 @@ async function storedVectors(
     const vectors = await Promise.race([pending.load, stopped]);
     // The person closing the page is not the store's fault.
     if (!vectors && limit.aborted && !signal?.aborted)
-      console.warn("[assistant] semantic search fell back to keywords: store-slow");
+      console.warn(
+        `[assistant] semantic search fell back to keywords: ${ms < search.timeoutMs ? "out-of-time" : "store-slow"}`,
+      );
     return vectors;
   } finally {
     stop.removeEventListener("abort", onStop);
