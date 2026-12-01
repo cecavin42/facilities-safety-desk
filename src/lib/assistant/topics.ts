@@ -1,4 +1,5 @@
 import source from "@/data/documents.json";
+import { ruleForms } from "./rule-text";
 
 export type Topic = {
   id: string;
@@ -239,7 +240,13 @@ export const LABELS: Record<string, string> = {
 };
 
 export function matchTopics(question: string) {
-  if (SELF_HARM.test(selfHarmForm(question))) return [];
+  // Also every form of the one clean-up step (rule-text.ts): a stray mark,
+  // an accent or a rarer look-alike letter does not hide the wish.
+  if (
+    SELF_HARM.test(selfHarmForm(question)) ||
+    ruleForms(question).some((form) => SELF_HARM.test(form))
+  )
+    return [];
   return TOPICS.filter(
     (t) =>
       t.match.test(question) &&

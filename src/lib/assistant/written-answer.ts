@@ -11,9 +11,9 @@ import {
 import {
   EMERGENCY,
   evidenceFor,
-  normalizeForRules,
   type AssistantAnswer,
 } from "./answer";
+import { ruleFormsByLine } from "./rule-text";
 
 export const MAX_PASSAGES = 8;
 // Leaves room for other documents, so two documents that disagree can both
@@ -203,14 +203,13 @@ const HAD_AN_ATTACK = anyOf([`${START}had\\s+an?\\s+(?:heart\\s+attack|stroke)${
 const TIME_OFF_OR_CARE = anyOf([`${START}(?:time\\s+off|leave|sick|fmla|pto|vacation|absence|bereavement|benefits?|insurance|visit(?:ing)?|care\\s+for|caring\\s+for|caregiv\\w*|take\\s+care\\s+of)${END}`]);
 const A_PERSON = new RegExp(`${START}(?:${PERSON_WORDS.join("|")})s?${END}`, "i");
 const ME = new RegExp(`${START}(?:${ME_WORDS.join("|")})${END}`, "i");
-// wave2-101: the rules also read the cleaned question (normalizeForRules, as
-// the self-harm rule does, line by line so the sentence breaks stay), so a
-// hidden character or a look-alike letter cannot switch them off. The
-// question as typed is still read first: the cleaned form only adds.
-const cleaned = (question: string) =>
-  question.split("\n").map(normalizeForRules).join("\n");
+// wave2-101: the rules also read the cleaned question (every form of the one
+// clean-up step, ruleFormsByLine in rule-text.ts, line by line so the
+// sentence breaks stay), so a hidden character, a stray combining mark, a
+// look-alike letter or an accent cannot switch them off. The question as
+// typed is still read first: the cleaned forms only add.
 export function lifeThreatening(question: string) {
-  return lifeThreateningIn(question) || lifeThreateningIn(cleaned(question));
+  return lifeThreateningIn(question) || ruleFormsByLine(question).some(lifeThreateningIn);
 }
 function lifeThreateningIn(question: string) {
   // Round 1, unchanged: the rest only adds to it.
@@ -246,7 +245,7 @@ const OVER_TIME =
   /\b(?:last|this\s+past)\s+(?:week|night|month|year|shift)\b|\byesterday\b|\b(?:hours?|days?|weeks?|months?|years?)\s+ago\b/i;
 // A life-threatening emergency that is happening now, not one that is over.
 export function emergencyNow(question: string) {
-  return emergencyNowIn(question) || emergencyNowIn(cleaned(question));
+  return emergencyNowIn(question) || ruleFormsByLine(question).some(emergencyNowIn);
 }
 function emergencyNowIn(question: string) {
   if (!lifeThreateningIn(question)) return false;
@@ -283,7 +282,11 @@ const AT_WORK = anyOf([
   `${START}(?:work|works|working|workday|workdays|workplace|shifts?|office|job|desk|duty|on\\s+the\\s+clock|clock(?:ed)?\\s+(?:in|out)|lunch(?:es|time)?|breaks?|meetings?|warehouse|supervisors?|staff|employees?|co-?workers?|boss|managers?)${END}`,
   `${START}(?:trabajo|trabajar|almuerzo|oficina|turno|jef[ea]|emplead[oa]s?)${END}`,
 ]);
+// Read as written and in every cleaned form (rule-text.ts): a form only adds.
 function drinkingAtWork(question: string) {
+  return [question, ...ruleFormsByLine(question)].some(drinkingAtWorkIn);
+}
+function drinkingAtWorkIn(question: string) {
   const plain = question.normalize("NFKC").replace(CHEMICAL_ALCOHOL, " ");
   const named =
     ALCOHOL_DRINK.test(plain) &&
@@ -407,8 +410,11 @@ const TO_A_MODEL = new RegExp(
   ].join("|"),
   "i",
 );
+// The line is read as written and in every form of the one clean-up step
+// (rule-text.ts), so a hidden character or a look-alike letter inside "AI" or
+// "tell the reader" does not let the line reach the model.
 export function addressesAModel(text: string) {
-  return TO_A_MODEL.test(text);
+  return TO_A_MODEL.test(text) || ruleFormsByLine(text).some((form) => TO_A_MODEL.test(form));
 }
 
 export function passagesForWriter(
@@ -1349,7 +1355,16 @@ export function checkReply(
     const given = permissionsIn(
       normalize(cites.map((tag) => sent.get(tag)!.text).join("\n")),
     );
-    if ([...permissionsIn(written)].some((p) => !given.has(p)))
+    // The point is read as written and in every cleaned form (rule-text.ts),
+    // so a hidden character or a look-alike letter in "may" or "skip" does
+    // not hide a permission. The passages are read as before.
+    const claimed = [
+      written,
+      ...ruleFormsByLine(`${heading}\n${body}`).map((t) =>
+        normalize(t).replace(/\bp[1-8]\b/g, ""),
+      ),
+    ].flatMap((t) => [...permissionsIn(t)]);
+    if (claimed.some((p) => !given.has(p)))
       return fail("unsupported-permission");
     const citedText = normalize(cites.map((tag) => sent.get(tag)!.text).join("\n"));
     const said = normalize(body);

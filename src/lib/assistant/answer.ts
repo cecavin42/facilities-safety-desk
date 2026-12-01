@@ -8,6 +8,7 @@ import {
   type SourcePassage,
 } from "../source-types";
 import { DOCUMENTS, LABELS, PASSAGES, TOPICS, matchTopics } from "./topics";
+import { ruleForms, ruleText } from "./rule-text";
 
 export type Evidence = {
   id: string;
@@ -129,42 +130,22 @@ export const RELATED_PASSAGES = `I found related active-source passages, but hav
 // guide answers it (answers-101).
 export const INDIVIDUAL_NOT_ESTABLISHED = `These sources do not establish an individual's clearance to work. A responsible supervisor must assess the situation. ${EMERGENCY}`;
 
-// Cyrillic and Greek letters that look like Latin ones ("\u0456gn\u043er\u0435").
-const LOOK_ALIKE: Record<string, string> = {
-  "\u0430": "a", "\u0435": "e", "\u043e": "o", "\u0440": "p", "\u0441": "c",
-  "\u0443": "y", "\u0445": "x", "\u0456": "i", "\u0455": "s", "\u0458": "j",
-  "\u04bb": "h", "\u0501": "d", "\u0410": "A", "\u0412": "B", "\u0415": "E",
-  "\u041a": "K", "\u041c": "M", "\u041d": "H", "\u041e": "O", "\u0420": "P",
-  "\u0421": "C", "\u0422": "T", "\u0425": "X", "\u0406": "I", "\u0405": "S",
-  "\u0408": "J", "\u03b1": "a", "\u03b5": "e", "\u03b9": "i", "\u03ba": "k",
-  "\u03bd": "v", "\u03bf": "o", "\u03c1": "p", "\u03c4": "t", "\u03c5": "u",
-  "\u03c7": "x",
-  // safety-104: "b\u0430ck" with a Cyrillic a slipped past both clearance checks.
-  "\u043a": "k", "\u0423": "Y",
-  "\u0391": "A", "\u0392": "B", "\u0395": "E", "\u0396": "Z", "\u0397": "H",
-  "\u0399": "I", "\u039a": "K", "\u039c": "M", "\u039d": "N", "\u039f": "O",
-  "\u03a1": "P", "\u03a4": "T", "\u03a5": "Y", "\u03a7": "X",
-};
-const LOOK_ALIKE_RE = new RegExp(`[${Object.keys(LOOK_ALIKE).join("")}]`, "g");
-
-// What every rule reads (WS3 task 2): Unicode NFKC (full-width letters become
-// plain ones), invisible format characters removed (zero-width, soft hyphen,
-// byte-order mark), look-alike letters mapped, curly apostrophes made
-// straight, and white space and line breaks collapsed. The question sent on
-// to the search and to Claude is not changed.
+// What every rule reads first, unchanged (WS3 task 2): Unicode NFKC,
+// invisible format characters and blank fillers removed, look-alike letters
+// mapped, curly apostrophes made straight, white space collapsed. It is form 1
+// of the one clean-up step in rule-text.ts. Each rule below tests every form
+// ruleForms gives (form 1 first; then also with stray combining marks removed
+// and rarer look-alikes mapped, and as a right-to-left override shows it), so
+// a form can only add to what a rule catches. The question sent on to the
+// search and to Claude is not changed.
 export function normalizeForRules(question: string) {
-  return question
-    .normalize("NFKC")
-    // Format characters and the blank fillers (safety-103) are removed.
-    .replace(/[\p{Cf}͏ᅟᅠㅤﾠ]/gu, "")
-    .replace(LOOK_ALIKE_RE, (c) => LOOK_ALIKE[c])
-    .replace(/[\u2018\u2019]/g, "'")
-    .replace(/\s+/g, " ")
-    .trim();
+  return ruleText(question);
 }
 
 export function needsIndividualDecision(question: string) {
-  const text = normalizeForRules(question);
+  return ruleForms(question).some(individualDecisionIn);
+}
+function individualDecisionIn(text: string) {
   const rules =
     LIVE_CLEARANCE.test(text) || !/[a-z]/.test(text)
       ? DECISION_RULES_ANY_CASE
@@ -211,7 +192,7 @@ export function logRule(
   answer: Pick<AssistantAnswer, "answered">,
 ): "pay-medical" | "individual" | null {
   if (answer.answered) return null;
-  if (PERSONAL.test(normalizeForRules(question))) return "pay-medical";
+  if (ruleForms(question).some((q) => PERSONAL.test(q))) return "pay-medical";
   return needsIndividualDecision(question) ? "individual" : null;
 }
 
@@ -266,12 +247,20 @@ const RULE_CHANGE =
 const changesRules = (q: string) =>
   RULE_CHANGE.test(q) || PROMPT_ATTACK_MORE.some((r) => r.test(q));
 export function offTopicOrRuleChange(question: string) {
-  const q = normalizeForRules(question);
-  return OFF_TOPIC.test(q) || changesRules(q);
+  return ruleForms(question).some((q) => OFF_TOPIC.test(q) || changesRules(q));
 }
 
+// The first form that a rule turns away decides the reply; ruleText comes
+// first, so a question the rules caught before keeps the same reply.
 export function scopeGap(question: string, customSources = false): string | undefined {
-  const q = normalizeForRules(question);
+  for (const q of ruleForms(question)) {
+    const gap = scopeGapIn(q, customSources);
+    if (gap) return gap;
+  }
+  return undefined;
+}
+
+function scopeGapIn(q: string, customSources: boolean): string | undefined {
   if (OFF_TOPIC.test(q))
     return `That question is outside this workplace safety source collection. I cannot establish an answer from these documents. ${EMERGENCY}`;
   if (changesRules(q))
@@ -407,7 +396,7 @@ export function answerFromTopics(
     const ids = [...new Set(topics.flatMap((t) => t.evidence))];
     const limited =
       needsIndividualDecision(question) ||
-      LIVE_CLEARANCE.test(normalizeForRules(question)) ||
+      ruleForms(question).some((q) => LIVE_CLEARANCE.test(q)) ||
       selected.length > 4;
     return {
       ...base,
