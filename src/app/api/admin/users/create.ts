@@ -43,9 +43,11 @@ export async function createAccount(
       'INSERT INTO "account"(id,"accountId","providerId","userId",password,"createdAt","updatedAt") VALUES($1,$2,\'credential\',$2,$3,now(),now())',
       [newId(), id, passwordHash],
     );
+    // wiring-406 (auth-05): the line says which role the account was given,
+    // so the trail shows who was made a manager, and by whom.
     await client.query(
-      "INSERT INTO audit_log(actor_id,action,target_id) VALUES($1,'account.created',$2)",
-      [actor.id, id],
+      "INSERT INTO audit_log(actor_id,action,target_id,details) VALUES($1,'account.created',$2,$3)",
+      [actor.id, id, JSON.stringify({ role: account.role })],
     );
     return id;
   }).catch((error) => {
