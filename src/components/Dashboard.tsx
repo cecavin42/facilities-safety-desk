@@ -204,7 +204,9 @@ export default function Dashboard() {
           </div>
           {ready && records.length ? (
             <div className="recent-table">
-              <div className="recent-table-head">
+              {/* ux-408: drawn for the eye only; the heading above names the
+                  list, and each link below reads as one sentence. */}
+              <div className="recent-table-head" aria-hidden="true">
                 <span>Report</span>
                 <span>Location</span>
                 <span>Status</span>
@@ -214,6 +216,7 @@ export default function Dashboard() {
                   className="recent-row"
                   key={r.id}
                   href={`/records?id=${encodeURIComponent(r.id)}`}
+                  aria-label={`${r.eventType} ${r.id}, ${r.eventDate}, ${r.location}, ${r.status}`}
                 >
                   <span className="recent-report-name">
                     <i>
