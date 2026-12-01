@@ -228,8 +228,8 @@ export function meaningSearchStatus(search: SemanticSearch) {
 }
 
 // slow-path: how many active passages have no stored vector, for the page a
-// Safety manager reads. Each one turns search by meaning off for every
-// question that may use it. Undefined when none is missing.
+// Safety manager reads. While any is missing, search by meaning is held back
+// for nearly every question. Undefined when none is missing.
 export async function meaningSearchGap(catalog: Catalog, search: SemanticSearch) {
   const vectors = await search.vectors(catalog);
   const missing = catalog.passages.filter((p) => !vectors.has(p.id)).length;
@@ -269,7 +269,7 @@ export async function semanticRanking(
         `[assistant] semantic search fell back to keywords: missing-vectors (${gap.length} of ${catalog.passages.length} active passages have no stored vector: ${gap
           .slice(0, 5)
           .map((p) => p.id)
-          .join(", ")}${gap.length > 5 ? ", ..." : ""}). Every question that may use one is answered by keyword search until they are indexed.`,
+          .join(", ")}${gap.length > 5 ? ", ..." : ""}). Until they are indexed, nearly every question finds its passages by keyword search only.`,
       );
     }
     return undefined;

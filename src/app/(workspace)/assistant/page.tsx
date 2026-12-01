@@ -28,8 +28,8 @@ async function meaningSearch(catalog: Catalog) {
   }
 }
 // slow-path: for a Safety manager, how many active passages have no stored
-// vector. Each one turns search by meaning off for every question that may
-// use it (keyword search answers alone); the answers do not change.
+// vector. While any is missing, search by meaning is held back for nearly
+// every question (keyword search finds the passages); answers do not change.
 async function meaningGap(catalog: Catalog) {
   const search = configuredSemantic();
   if (!search) return undefined;

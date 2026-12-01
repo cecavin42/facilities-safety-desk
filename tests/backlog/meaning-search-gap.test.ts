@@ -94,6 +94,8 @@ test("[slow-path] a passage without a vector: the fall-back is counted, logged o
   assert.equal(warnings.length, 1, warnings.join("\n"));
   assert.match(warnings[0], /semantic search fell back to keywords: missing-vectors/);
   assert.match(warnings[0], /1 of 2 active passages/);
+  // The same scale as the page tells a Safety manager.
+  assert.match(warnings[0], /nearly every question finds its passages by keyword search only/);
   // Passage ids only, never passage text.
   assert.match(warnings[0], /keys-1/);
   assert.doesNotMatch(warnings[0], /replacement key/);

@@ -29,8 +29,9 @@ export function badges(result: AssistantAnswer) {
 
 type Turn = { id: number; question: string; result?: AssistantAnswer; error?: string; signIn?: boolean };
 // meaningGap (slow-path): given to Safety managers only, when some active
-// passages have no stored vector and search by meaning is therefore off for
-// every question that may use them.
+// passages have no stored vector. Until all have one, search by meaning is
+// held back for nearly every question (every question searches every
+// uploaded passage).
 export default function SafetyAssistant({ sources, ownDocuments = false, aiWriting = false, meaningSearch, meaningGap }: { sources: Source[]; ownDocuments?: boolean; aiWriting?: boolean; meaningSearch?: "voyage" | "ollama"; meaningGap?: { missing: number; total: number } }) {
   const examples = ownDocuments ? OWN_DOCUMENT_EXAMPLES : BUNDLED_EXAMPLES;
   const outside = [...(meaningSearch === "voyage" ? ["Voyage AI"] : []), ...(aiWriting ? ["Anthropic"] : [])];
@@ -133,7 +134,7 @@ export default function SafetyAssistant({ sources, ownDocuments = false, aiWriti
         <p className="px-1 text-xs leading-6 text-slate-600">Each question is checked on its own. Responses stay on this page. Each question is saved with your account and whether it was answered. Safety managers see the wording of every question, answered or unanswered, without your name. Clearing this view does not delete those records.</p>
         {aiWriting && <p className="px-1 text-xs leading-6 text-slate-600">AI writing is on. When the documents contain an answer, an AI model (Claude) writes a short summary from the matching passages, and the passages are shown with it. Your question and those passages are sent to Anthropic to write the summary.</p>}
         {meaningSearch && <p className="px-1 text-xs leading-6 text-slate-600">Search by meaning is on. The assistant also finds passages that say the same thing in other words. {meaningSearch === "voyage" ? "To compare meanings, your question is sent to Voyage AI, an embeddings service." : "This copy uses a test model on this computer; the question does not leave it."}</p>}
-        {meaningGap && <p className="px-1 text-xs leading-6 text-slate-600">{meaningGap.missing >= meaningGap.total ? "For Safety managers: search by meaning is set up, but no active passage is indexed for it yet, so every question finds its passages by keyword search only." : `For Safety managers: search by meaning is held back. ${meaningGap.missing} of ${meaningGap.total} active passages ${meaningGap.missing === 1 ? "is" : "are"} not indexed for it (not indexed yet, refused by the embeddings service, or changed since), and until all are indexed, nearly every question finds its passages by keyword search only. The Source library usually marks the documents concerned.`}</p>}
+        {meaningGap && <p className="px-1 text-xs leading-6 text-slate-600">{meaningGap.missing >= meaningGap.total ? "For Safety managers: search by meaning is set up, but no active passage is indexed for it yet, so every question finds its passages by keyword search only." : `For Safety managers: search by meaning is held back. ${meaningGap.missing} of ${meaningGap.total} active passages ${meaningGap.missing === 1 ? "is" : "are"} not indexed for it (not indexed yet, refused by the embeddings service, or its text changed since it was indexed), and until all are indexed, nearly every question finds its passages by keyword search only. The Source library page usually marks the documents concerned.`}</p>}
       </aside>
     </div>
   </div>;

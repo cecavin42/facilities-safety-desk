@@ -1,7 +1,7 @@
 // slow-path (written by Claude, Nov 30, 2026). A Safety manager sees on the
-// assistant page when search by meaning cannot be used for some questions
-// because some active passages are not indexed for it. Others see the page
-// as before. Run with: npx tsx --test <this file>
+// assistant page when search by meaning is held back for nearly every
+// question because some active passages are not indexed for it. Others see
+// the page as before. Run with: npx tsx --test <this file>
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createElement } from "react";
@@ -20,10 +20,12 @@ test("[slow-path] with a gap, the page says how many passages are not indexed an
   // searches every uploaded passage), so the line says the scale.
   assert.match(one, /until all are indexed, nearly every question finds its passages by keyword search only/);
   // The reasons, including a passage whose text changed since it was indexed.
-  assert.match(one, /not indexed yet, refused by the embeddings service, or changed since/);
+  assert.match(one, /not indexed yet, refused by the embeddings service, or its text changed since it was indexed/);
   // "finds its passages": AI writing, when on, still writes the answer.
   assert.doesNotMatch(one, /answered by keyword search/);
-  assert.match(one, /The Source library usually marks the documents concerned\./);
+  // The Source library page (in the menu), not the side panel of the same
+  // name on the assistant page, which never marks indexing.
+  assert.match(one, /The Source library page usually marks the documents concerned\./);
   const three = render({ meaningSearch: "voyage", meaningGap: { missing: 3, total: 931 } });
   assert.match(three, /3 of 931 active passages are not indexed for it/);
 });
@@ -38,7 +40,7 @@ test("[slow-path] the manager line does not contradict the line above it or clai
   assert.doesNotMatch(page, /Source library marks/);
 });
 
-test("[slow-path] with no passage indexed at all, the page says every question is answered by keyword search", () => {
+test("[slow-path] with no passage indexed at all, the page says every question finds its passages by keyword search only", () => {
   const page = render({ meaningGap: { missing: 12, total: 12 } });
   assert.match(page, /search by meaning is set up, but no active passage is indexed for it yet/);
   assert.match(page, /every question finds its passages by keyword search only/);
