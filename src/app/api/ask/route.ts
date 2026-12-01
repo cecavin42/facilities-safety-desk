@@ -9,7 +9,11 @@ import {
 import { activeCatalog } from "@/lib/sources";
 import { logRule, logStopReason } from "@/lib/assistant/answer";
 import { database } from "@/lib/database";
-import { checkQuestionLimit } from "@/lib/question-limit";
+import {
+  checkQuestionLimit,
+  holdQuestion,
+  releaseQuestionHold,
+} from "@/lib/question-limit";
 import { readQuestion } from "@/lib/assistant/question-input";
 import {
   claudeSettings,
@@ -43,6 +47,7 @@ async function modelLimitReached(userId: string): Promise<boolean> {
   }
 }
 export async function POST(request: Request) {
+  let hold: string | undefined;
   try {
     const user = await requireUser(request);
     const body = await readBody(request, 4096);
@@ -58,6 +63,9 @@ export async function POST(request: Request) {
     await checkQuestionLimit(user.id, (text, values) =>
       database().query(text, values),
     );
+    // gate-18 race: questions sent at the same moment are counted and
+    // reserved one at a time, so no more than the ceiling get through.
+    hold = await holdQuestion(user.id, database());
     const catalog = await activeCatalog();
     // cost-302: past the day's model-call limit (per account or in all) the
     // question is answered from the passages, with a notice.
@@ -113,5 +121,10 @@ export async function POST(request: Request) {
     return json(result);
   } catch (error) {
     return failure(error);
+  } finally {
+    // The log row is written (or the answer failed): the hold goes.
+    await releaseQuestionHold(hold, (text, values) =>
+      database().query(text, values),
+    );
   }
 }
