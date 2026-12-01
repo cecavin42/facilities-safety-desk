@@ -1,6 +1,6 @@
 # Facilities Safety Desk
 
-Team A's class project for MSAI 5563 AI Studio I. A facilities department uses it to report incidents and near misses, review them, and look up safety rules with citations. All data in the app is fictional.
+Team A's class project for MSAI 5563 AI Studio I. A facilities department uses it to report incidents and near misses, review them, and look up safety rules with citations. The incident reports in the app are made up. The assistant's documents are real: two public regulations, and Lipscomb's own policy documents, which a Safety manager uploads in the Source library.
 
 Production: https://facilities-safety-desk.vercel.app
 
@@ -66,9 +66,11 @@ The launcher starts its own PostgreSQL on port 54331, applies the migrations, lo
 
 ## Checks
 
+The results in the two tables are from November 5 to 16, 2026; the paragraph under the second table says which check ran when. Some scripts are not in the tables, among them `test:source-bytes` and the backlog scripts `test:backlog`, `test:backlog-ui` and `test:backlog-db`. The backlog scripts hold the tests written for problems found in reviews of the app, with guards around them; a test for a problem that is still open fails until the problem is fixed. On December 1, 2026, ten scripts that need nothing running (`test:app`, `test:assistant`, `test:claude`, `test:semantic`, `test:catalog`, `test:auth-config`, `test:client`, `test:source-bytes`, `test:backlog` and `test:backlog-ui`) passed every test except 117 in the two backlog scripts among them.
+
 These need nothing running:
 
-| Command | What it covers | Result on this version |
+| Command | What it covers | Result when last recorded |
 | --- | --- | --- |
 | `npm run lint` | ESLint | Pass |
 | `npx tsc --noEmit` | TypeScript | Pass |
@@ -85,7 +87,7 @@ These need nothing running:
 
 These need `npm run auth:local` running in another terminal. Run them one at a time:
 
-| Command | What it covers | Result on this version |
+| Command | What it covers | Result when last recorded |
 | --- | --- | --- |
 | `npm run test:access` | Sign-in, roles, ownership, cross-site requests, audit, MFA off by default | 24 of 24 |
 | `npm run test:mfa` | Authenticator enrollment, backup codes, recovery links. Needs the app started with `AUTH_MFA_ENABLED=1` | 7 of 7 |
@@ -95,7 +97,7 @@ These need `npm run auth:local` running in another terminal. Run them one at a t
 | `npm run test:concurrency` | Simultaneous saves and status changes | Pass |
 | `npm run test:restore` | Encrypted backup restored into an empty database | Pass |
 
-The first table was last run on November 8, 2026, on Windows with Node.js 24.13. The second table was last run on November 5 on that day's code; the November 8 changes to the sign-in address, origin checks, upload route and deployment check were exercised on a hosted Vercel test project instead, as listed in `docs/DEPLOYMENT.md` under "Checked and not checked". The assistant, catalog, sign-in configuration, source and access checks were run again on November 12, 2026, after the University of Tennessee documents were retired. The AI-written answer checks were first run the same day, with a stand-in for the model. The semantic search checks were first run on November 15, 2026, with stand-ins; that day every check in the first table, `test:access`, `test:sources`, `test:claude-path` and `test:semantic-path` passed on this version. On November 16 semantic search was also run against the real embeddings provider, as listed in `docs/DEPLOYMENT.md`. The assistant cases were written during development, so they are not an independent accuracy estimate.
+The first table was last run on November 8, 2026, on Windows with Node.js 24.13. The second table was last run on November 5 on that day's code; the November 8 changes to the sign-in address, origin checks, upload route and deployment check were exercised on a hosted Vercel test project instead, as listed in `docs/DEPLOYMENT.md` under "Checked and not checked". The assistant, catalog, sign-in configuration, source and access checks were run again on November 12, 2026, after the University of Tennessee documents were retired. The AI-written answer checks were first run the same day, with a stand-in for the model. The semantic search checks were first run on November 15, 2026, with stand-ins; that day every check in the first table, `test:access`, `test:sources`, `test:claude-path` and `test:semantic-path` passed on that day's code. On November 16 semantic search was also run against the real embeddings provider, as listed in `docs/DEPLOYMENT.md`. The assistant cases were written during development, so they are not an independent accuracy estimate.
 
 ## Deploying
 
@@ -140,7 +142,6 @@ The five review files were written on November 3 for separate draft pull request
 ## Not included
 
 - University single sign-on, and email for invitations or password resets. An administrator shares an initial password or a recovery link privately.
-- A hosted AI model.
 - An automatic consistency check on uploaded source documents, which the instructor suggested on November 5. For now an upload stays a draft until an administrator has reviewed and activated it, and a file that is already a version of the same source is refused.
 - MFA for users. The code is present but switched off.
 - Scheduled or off-site backups. `npm run backup` is a manual tool.
