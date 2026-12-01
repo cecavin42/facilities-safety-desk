@@ -1,5 +1,5 @@
 import "server-only";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { hashPassword } from "better-auth/crypto";
 import { database } from "./database";
 import { transaction } from "./db/repository";
@@ -78,6 +78,21 @@ export async function redeemRecovery(token: string, password: string) {
     await client.query('DELETE FROM "session" WHERE "userId"=$1', [
       row.user_id,
     ]);
+    // wiring-502: the new password works at once. The sign-in route's count
+    // of wrong passwords for this address (auth_attempts, keyed by an HMAC of
+    // the lower-case address, api/auth/[...all]/route.ts) is cleared, as a
+    // right password would clear it. The lock itself is unchanged.
+    const {
+      rows: [owner],
+    } = await client.query('SELECT email FROM "user" WHERE id=$1', [
+      row.user_id,
+    ]);
+    if (typeof owner?.email === "string")
+      await client.query("DELETE FROM auth_attempts WHERE key=$1", [
+        createHmac("sha256", process.env.BETTER_AUTH_SECRET!)
+          .update(owner.email.trim().toLowerCase())
+          .digest("hex"),
+      ]);
     await client.query(
       "UPDATE account_recovery SET used_at=now() WHERE user_id=$1 AND used_at IS NULL",
       [row.user_id],
