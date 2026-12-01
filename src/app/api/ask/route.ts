@@ -14,6 +14,7 @@ import {
   holdQuestion,
   releaseQuestionHold,
 } from "@/lib/question-limit";
+import { PERSONAL_QUESTION_LOGGED } from "@/lib/question-log";
 import { readQuestion } from "@/lib/assistant/question-input";
 import {
   claudeSettings,
@@ -89,13 +90,17 @@ export async function POST(request: Request) {
           notice: [answer.notice, DAILY_LIMIT].filter(Boolean).join(" "),
         }
       : answer;
+    // safety-502: a question turned away as personal (pay, medical, a
+    // decision about one person) is logged without its words. The account
+    // stays on the row, so both limits above still count it.
+    const rule = logRule(question, result);
     try {
       // The model columns record what each question cost, whether or not the
       // written answer was used.
       await database().query(
         "INSERT INTO question_log(question,answered,asked_by,model_written,model,model_outcome,input_tokens,output_tokens,scope_rule,stop_reason) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
         [
-          question,
+          rule ? PERSONAL_QUESTION_LOGGED : question,
           result.answered,
           user.id,
           result.method === "ai-written",
@@ -103,7 +108,7 @@ export async function POST(request: Request) {
           trace ? trace.outcome : null,
           trace ? trace.inputTokens : null,
           trace ? trace.outputTokens : null,
-          logRule(question, result),
+          rule,
           logStopReason(question, result, answeredFrom, request.signal.aborted),
         ],
       );
