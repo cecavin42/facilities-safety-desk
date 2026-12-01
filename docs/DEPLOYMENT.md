@@ -7,7 +7,7 @@ Everything here is done in the Vercel and GitHub websites and in the app itself.
 ## What changes on the live site
 
 - Every page and every data request requires sign-in, except the sign-in page and the one-time recovery-link page. There is no public view.
-- Existing records stay. The database changes add tables, columns and indexes; they change or remove no existing data.
+- Existing records stay. The database changes add tables, columns, indexes and audit entries. Apart from two, they change or remove no existing data: migration 007 retires three reference documents (nothing is deleted), and `010_two_factor_one_per_user` removes duplicate authenticator rows from a table that is empty while MFA is switched off.
 - The deployment creates the first administrator from settings you add in step 1.
 - Vercel previews ask for sign-in. By default a preview cannot sign in, because it shares the live database; the optional setup under "Previews that can sign in" gives each preview its own copy of the database, and then previews work the way the instructor showed, this pull request's included.
 
@@ -66,6 +66,11 @@ The build command in `vercel.json` runs five steps in order:
 | `008_question_log_model_usage` | Five columns on the question log: whether the answer shown was written by the model, which model, how the attempt ended, and the tokens in and out. They stay empty while AI-written answers are off |
 | `009_passage_embeddings` | One table for passage embeddings: the source version, the passage, the embedding model, and the vector as a plain array of numbers. It needs no extension and stays empty while semantic search is off |
 | `010_two_factor_one_per_user` | Adds nothing new. It allows one authenticator (MFA) row per account: duplicates are removed (a verified row is kept), `userId` becomes unique, and the unused index on the encrypted secret is dropped. The table is empty while MFA is switched off |
+| `010_question_log_scope_rule`, `010_question_log_stop_reason` | One column each on the question log: why an unanswered question is kept out of the managers' review list, and where each question ended. Both stay empty on rows logged before |
+| `010_used_totp_codes` | One table and one index for authenticator codes that were already accepted, so one code signs in once. Each row holds the account id and a hash of the code; rows older than two minutes are cleared at the next code check. It stays empty while MFA is switched off |
+| `010_auth_attempts_resets_index` | One index on the sign-in attempt counts, for their clean-up |
+| `010_audit_migration_007_retirements` | Adds no table. It writes one audit entry for each document version that migration 007 retired, so the audit page shows those retirements. It adds nothing on a second run |
+| `011_question_limit_holds` | One table (`question_holds`) and one index: one row for each question that the hourly question limit let through and that is still being answered. The row is removed once its answer is logged or has failed; a row left by a cut-off request counts for one hour and is removed the next time that account asks |
 
 ## After the merge
 
@@ -119,7 +124,7 @@ The 150 sample records and any reports already in the database have no owner. Ad
 In Vercel, open **Deployments**, find the row marked **Production** just below the current one, open its menu (⋮) and choose **Instant Rollback**. Pick a Production row, not a Preview row: if the menu offers **Promote to Production**, you are on a preview. Do not use GitHub's **Revert** button; it failed in class on November 5 and it is not needed.
 
 - On Vercel's free plan this is offered only for the deployment right before the current one. If you need to roll back, do it before merging any other pull request.
-- A rollback does not touch the database. The new tables, your administrator account and the team's accounts all stay. The previous version does not read them, and its storage tests pass against a database that has all six migrations applied.
+- A rollback does not touch the database. The new tables, your administrator account and the team's accounts all stay. The previous version does not read them. Its storage tests passed against a database that had the first six migrations applied; this was not checked again for the later ones (007 to 011).
 - Leave the two settings you kept in place.
 - While rolled back, the site is the old version: no sign-in, and all records are visible to anyone with the address.
 - After a rollback, Vercel stops putting new merges live on its own. Check the fix on its preview or on a computer before merging it. When its deployment shows Ready, open that deployment's menu (⋮) under **Deployments** and choose **Promote**; the project's **Overview** page offers the same under the production deployment. The accounts created earlier work again. Do not repeat steps 1 to 4.
@@ -299,7 +304,7 @@ Checked on the same Vercel test project on November 8, 2026, after the preview c
 Not checked:
 
 - This version has not been deployed to the team's Vercel project. The first time it runs there will be the live site.
-- Applying migrations 002 to 006 to the real production database.
+- Applying the migrations that the production database has not run yet to the real production database. Which ones those are was not read from the production database for this guide; migrations 002 to 011 were run only on local and test databases by the people who wrote them.
 - Account recovery links and backup and restore have not been exercised on a hosted site.
 - Neon's per-preview database branch on a Git-connected project.
 
