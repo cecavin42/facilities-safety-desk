@@ -1915,7 +1915,8 @@ body {
 }
 .global-search input::placeholder,
 .filter-search input::placeholder,
-.signin-form input::placeholder {
+.signin-form input::placeholder,
+#safety-question::placeholder {
   color: #61727d;
   opacity: 1;
 }
