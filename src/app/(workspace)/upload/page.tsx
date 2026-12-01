@@ -45,6 +45,9 @@ export default function UploadPage() {
   const count = allowDuplicates
     ? (checked?.good.length ?? 0)
     : plan.records.length;
+  // ux-310: the preview lists the rows the button imports, so its count is
+  // the button's count; with duplicates allowed, that is every valid row.
+  const preview = allowDuplicates ? (checked?.good ?? []) : plan.records;
   async function onFile(event: React.ChangeEvent<HTMLInputElement>) {
     const ticket = ++sequence.current;
     const file = event.target.files?.[0];
@@ -263,13 +266,15 @@ export default function UploadPage() {
                     </label>
                   </div>
                 )}
-                {plan.records.length > 0 && (
+                {preview.length > 0 && (
                   <div>
                     <h3 className="text-sm font-semibold">
-                      Preview of new reports
+                      {allowDuplicates
+                        ? "Preview of reports to import"
+                        : "Preview of new reports"}
                     </h3>
                     <ul className="mt-3 divide-y divide-slate-100 rounded-xl border border-slate-200">
-                      {plan.records.slice(0, 5).map((r, i) => (
+                      {preview.slice(0, 5).map((r, i) => (
                         <li key={i} className="p-3 text-sm">
                           <p className="font-medium">
                             {r.eventDate} · {r.eventType} · {r.location}
@@ -281,8 +286,11 @@ export default function UploadPage() {
                       ))}
                     </ul>
                     <p className="mt-2 text-xs text-slate-500">
-                      Showing {Math.min(5, plan.records.length)} of{" "}
-                      {plan.records.length} new valid reports.
+                      Showing {Math.min(5, preview.length)} of{" "}
+                      {count}{" "}
+                      {allowDuplicates
+                        ? "valid reports, duplicates included."
+                        : "new valid reports."}
                     </p>
                   </div>
                 )}
