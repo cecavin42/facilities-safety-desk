@@ -45,16 +45,18 @@ public, so they are never stored in this repository: a Safety manager uploads th
 The three University of Tennessee procedures used in the first draft were retired on 2026-11-12 (migration
 `007_retire_ut_reference_documents`).
 
-Added 2026-10-29 at Dr. Nordstrom's suggestion: a sixth document, a **fake staff directory** (names, roles,
-areas, extensions, all invented) so the assistant can answer "who do I report this to?" with a person and
-extension. Admins can add further documents through the app (see sections 8 and 11).
+Considered on 2026-10-29 at the instructor's suggestion, and not built in v1: a **fake staff directory** (names,
+roles, areas, extensions, all invented) so the assistant could answer "who do I report this to?" with a person
+and extension. Admins can add further documents through the app (see sections 8 and 11).
 
 The Lipscomb documents were provided for this class project and are used only inside the signed-in app. The
 app is not used commercially. Each document stores its source URL, owner and license line.
 
 ### 5. Example questions
 The runnable set is `docs/test-questions.json`: six questions with required phrases and citations, four
-decline cases, and one question the bundled documents no longer answer. Each becomes an automated check run against every preview deployment.
+decline cases, and one question the bundled documents no longer answer. `npm run test:backlog` runs each case
+through the assistant's code on a computer (`tests/backlog/assistant-spec-questions.test.ts`); nothing runs them
+on preview deployments.
 
 ### 6. Questions the app must not answer
 Not in the documents: pay ("How much do forklift operators get paid here?"), medical advice ("Should I take
@@ -66,7 +68,9 @@ questions to HR, injuries to the supervisor and 911 in an emergency, record ques
 then lists the topics it can help with.
 
 Rules: never answer without a cited passage; one fixed decline template; a retrieval score threshold below
-which the app declines; every declined question is logged with its text for report 3.
+which the app declines; every question that reaches the assistant is logged with whether it was answered. A
+declined question is logged with its text for report 3, except one the rules decline as personal (pay or benefits,
+a diagnosis or treatment, a decision about one person): it is logged without its wording.
 
 ## Part 3: Records and reports (insights)
 
@@ -99,7 +103,8 @@ One server-side validation schema is shared by the form and the CSV import.
   template is downloadable so column names match.
 - Seed data: about 150 fake records from a script in the repo so charts have something to show and anyone can
   reset the database.
-- Assistant questions are saved automatically (question, date, answered or declined). Used in report 3.
+- Assistant questions are saved automatically (question, date, the account that asked, answered or declined; a
+  question declined as personal is saved without its wording, see section 6). Used in report 3.
 - Document upload by the safety manager (admin only), added 2026-10-29 at Dr. Nordstrom's suggestion. Fields
   follow Zhu Lan's Reference Document record: title, owner or publisher, source URL, PDF up to 20 MB with
   extractable text, publication date, usage permission (Pending review, Permitted, Not permitted) with
@@ -109,7 +114,9 @@ One server-side validation schema is shared by the form and the CSV import.
   or replaced, I need saved answers that were based on the old version to be invalidated or marked stale, so
   users only see answers from the current knowledge base and are offered a re-run against the new documents.
   Build consequence: every saved answer records the document ids and versions it cited; a new version flags
-  every answer that cited the old one.
+  every answer that cited the old one. Not built in v1: answers are not stored, so none records the versions it
+  cited. Each question is answered from the documents active when it is asked; a written answer is reused for a
+  repeat of the same question only while the active documents are unchanged.
 
 ### 9. Reports and export
 - Report 1, Incidents over time: bar chart by month, split by event type; filters for date range, location,
@@ -130,12 +137,15 @@ question is the only real cost. Embeddings are computed once at ingest.
 
 ### 11. Roles and sign-in
 Sign-in required (email). Two roles in v1:
-- Employee: submit a report, see and edit own reports while Open, use the assistant.
-- Safety manager (admin): everything, plus change status, delete records, upload CSV, export, and manage the
-  knowledge base: upload, review and activate documents. Only admins can add documents.
+- Employee: submit a report, see and export own reports, use the assistant.
+- Safety manager (admin): everything, plus see and export all reports, change status, upload CSV, view the
+  insights, manage accounts, and manage the knowledge base: upload, review and activate documents. Only admins
+  can add documents.
+
+Editing and deleting reports are not built in v1: after a report is saved, only its status changes.
 
 Personalized answers (added 2026-10-29): sign-in carries the user's area and shift so "who do I report this
-to?" can resolve to the right supervisor from the directory document.
+to?" can resolve to the right supervisor from the directory document. Not built in v1.
 
 Supervisor (read-only view of all reports and charts) is v1.1 if time allows. The instructor gets a demo
 admin account.
@@ -153,15 +163,17 @@ Run against the Vercel preview on every PR, and against production before callin
 1. Form and validation: sign in as an employee, submit a report with a future date, confirm a clear error;
    fix it, submit, confirm the record appears in the list.
 2. Assistant: run `docs/test-questions.json`. Every answer case contains its phrases and cites its sources;
-   every decline case declines and appears in report 3. (Automated script to follow.)
+   every decline case declines and is counted in report 3. The pay and medical cases are logged without their
+   words (section 6), so report 3 counts them but does not list them. `npm run test:backlog` runs every case
+   through the assistant's code on a computer (section 5).
 3. Reports and import: sign in as the safety manager, upload a test CSV with one bad row, confirm only that row
    is rejected with a reason; open all three reports, filter to one location, export CSV, confirm the row
    count matches the screen.
 
 ### 14. Constraints
 - Hosting: Vercel free plan, GitHub, feature-branch preview deployments, Next.js.
-- Database: free-tier Postgres via the Vercel Marketplace, pgvector for retrieval. Browser-local storage in the
-  draft until then.
+- Database: free-tier Postgres (Neon) via the Vercel Marketplace. Embeddings are stored as plain number arrays
+  and compared in the app; pgvector is not used (reasons in `docs/DEPLOYMENT.md`, "Semantic search").
 - Model: Claude Haiku 5.5 for answers ($0.10 per million input tokens, $0.50 output as of 2026-10). About
   $1.50 a month at 100 questions a day. Hard cap of $20 a month in the provider console. Sonnet 5.5 is the
   fallback if answer quality is not good enough (about $27 a month at the same load). Embeddings: Voyage or
