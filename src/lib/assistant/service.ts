@@ -26,6 +26,7 @@ import {
   passagesForWriter,
   withGuidePassages,
   writeFromPassages,
+  WriterError,
   type Transport,
   type WriteResult,
 } from "./written-answer";
@@ -442,6 +443,11 @@ async function answerOnAnyPath(
   };
 }
 
+// A writer that never calls a model (wiring-102, below).
+const NO_CALL: Transport = async () => {
+  throw new WriterError("catalog-changed");
+};
+
 export const CATALOG_CHANGED =
   "The source collection changed while this request was running. This response uses the latest active sources.";
 
@@ -473,7 +479,17 @@ export async function answerWithLatestCatalog(
     first.answer.evidence.every((e) => stillActive(e.id, e.text))
   )
     return { ...first, catalog };
-  const again = await answerWithTrace(question, signal, latest, null, semantic);
+  // wiring-102: an emergency happening now that went to the model is rebuilt
+  // through the same writer path with a writer that refuses at once, so its
+  // fallback still puts the passages that give 911 first; with no writer the
+  // reporting guide would come back alone. No second model call either way.
+  const again = await answerWithTrace(
+    question,
+    signal,
+    latest,
+    first.trace && emergencyNow(question) ? NO_CALL : null,
+    semantic,
+  );
   return {
     answer: { ...again.answer, notice: CATALOG_CHANGED },
     catalog: latest,
