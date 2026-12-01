@@ -46,7 +46,9 @@ test("[ux-805 guard] the logo mark stays decorative and the brand classes stay i
   assert.match(markup, /class="brand-period"[^>]*>\.</);
 });
 
-test("[ux-805 guard] the sidebar logo link still goes to the overview page", () => {
-  assert.match(sideBrandLink, /href="\/"/);
+// The landing page became the Safety assistant on request (assistant-home,
+// Dec 1, 2026), so the logo link now goes there; Overview stays in the menu.
+test("[ux-805 guard] the sidebar logo link goes to the landing page, the Safety assistant", () => {
+  assert.match(sideBrandLink, /href="\/assistant"/);
   assert.match(navSource, /<Brand light \/>/);
 });

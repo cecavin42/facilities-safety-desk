@@ -37,7 +37,7 @@ export default function SignIn() {
       }
       const result = await response.json();
       setPassword("");
-      window.location.replace(result.twoFactorRedirect ? "/verify" : "/");
+      window.location.replace(result.twoFactorRedirect ? "/verify" : "/assistant");
     } catch {
       setError("Could not reach sign-in. Check your connection and retry.");
     } finally {

@@ -18,7 +18,9 @@ import {
 } from "lucide-react";
 import { useCurrentUser, signOut } from "./SessionUser";
 import Brand from "./Brand";
+// The Safety assistant is the page people land on, so it comes first.
 const links = [
+  { href: "/assistant", label: "Safety assistant", icon: Sparkles },
   { href: "/", label: "Overview", icon: LayoutDashboard },
   { href: "/records", label: "Incident register", icon: ClipboardList },
   { href: "/report", label: "New report", icon: FilePlus2 },
@@ -35,7 +37,6 @@ const links = [
     admin: true,
   },
   { href: "/sources", label: "Source library", icon: BookOpen },
-  { href: "/assistant", label: "Safety assistant", icon: Sparkles },
 ];
 export default function Nav({ onNavigate }: { onNavigate?: () => void }) {
   const path = usePathname();
@@ -64,9 +65,9 @@ export default function Nav({ onNavigate }: { onNavigate?: () => void }) {
   return (
     <div className="sidenav">
       <Link
-        href="/"
+        href="/assistant"
         className="side-brand"
-        aria-label="Facilities Safety Desk. Overview"
+        aria-label="Facilities Safety Desk. Safety assistant"
         onClick={onNavigate}
       >
         <Brand light />

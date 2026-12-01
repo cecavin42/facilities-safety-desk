@@ -16,7 +16,7 @@ export default function VerifyPage() {
         { method: "POST", body: JSON.stringify({ code, trustDevice: false }) },
         { redirectOnUnauthorized: false },
       );
-      window.location.replace("/");
+      window.location.replace("/assistant");
     } catch (e) {
       setError(verifyErrorText(e));
     } finally {

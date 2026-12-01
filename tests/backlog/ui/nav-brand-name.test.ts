@@ -59,8 +59,10 @@ test("ux-904 guard: brand still shows the eyebrow, name and period, and decorati
   assert.match(renderToStaticMarkup(createElement(Brand, { light: true })), /class="brand brand-light"/);
 });
 
-test("ux-904 guard: brand link still goes to the overview", () => {
+// The landing page became the Safety assistant on request (assistant-home,
+// Dec 1, 2026), so the brand link and its spoken name now point there.
+test("ux-904 guard: brand link goes to the landing page, the Safety assistant", () => {
   const nav = readFileSync(path.join(SRC, "components", "Nav.tsx"), "utf8");
-  assert.match(nav, /<Link\s+href="\/"\s+className="side-brand"/);
-  assert.match(brandLinkLabel(), /overview/i);
+  assert.match(nav, /<Link\s+href="\/assistant"\s+className="side-brand"/);
+  assert.match(brandLinkLabel(), /safety assistant/i);
 });
