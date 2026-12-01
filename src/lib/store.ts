@@ -26,6 +26,23 @@ export function startBackgroundRefresh(
     doc.removeEventListener("visibilitychange", tick);
   };
 }
+/** database-401: a background load starts only when the one before has
+ *  answered (or failed). Before, each 15-second tick started a new load whose
+ *  newer ticket threw the older reply away, so on a server slower than 15
+ *  seconds the register never refreshed and the requests piled up. An
+ *  explicit refresh (after a save, or Retry) does not go through this. */
+export function oneAtATime(load: () => Promise<unknown>) {
+  let running = false;
+  return () => {
+    if (running) return;
+    running = true;
+    void load()
+      .catch(() => undefined)
+      .finally(() => {
+        running = false;
+      });
+  };
+}
 // A failed background refresh keeps the last good data on screen; only a
 // failed first load or an ended session clears it.
 export function refreshFailure(
@@ -90,8 +107,9 @@ export function useAppData() {
   }, [clearData]);
   useEffect(() => {
     const stateGuard = generation;
-    void Promise.resolve().then(refresh);
-    const stopPolling = startBackgroundRefresh(() => void refresh());
+    const poll = oneAtATime(refresh);
+    void Promise.resolve().then(poll);
+    const stopPolling = startBackgroundRefresh(poll);
     const logout = (e: StorageEvent) => {
       if (e.key === "fsa.session-event") {
         clearData();
