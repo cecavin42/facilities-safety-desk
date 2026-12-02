@@ -114,6 +114,58 @@ test("text from a PDF that stores spaces as control characters stays readable", 
     `Submit a copy${lineBreak}${tab}to the office`,
   );
 });
+// efficiency-102: the same rule as the old character loop, kept here as the
+// reference: control characters other than tab, line feed and carriage
+// return, plus DEL, become a space; everything else is kept.
+function readableTextReference(text: string) {
+  let out = "";
+  for (const ch of text) {
+    const code = ch.charCodeAt(0);
+    out +=
+      (code < 32 && code !== 9 && code !== 10 && code !== 13) || code === 127
+        ? " "
+        : ch;
+  }
+  return out;
+}
+test("readableText changes exactly the same characters as before (efficiency-102 guard)", () => {
+  let every = "";
+  for (let code = 0; code < 256; code++) every += String.fromCharCode(code);
+  every += "Northfield é — 555-0142 · 1979 😀   ";
+  assert.equal(readableText(every), readableTextReference(every));
+  for (const code of [1, 11, 27, 127])
+    assert.equal(readableText(`a${String.fromCharCode(code)}b`), "a b", `code ${code}`);
+  for (const code of [9, 10, 13, 32, 128, 160])
+    assert.equal(
+      readableText(`a${String.fromCharCode(code)}b`),
+      `a${String.fromCharCode(code)}b`,
+      `code ${code}`,
+    );
+  assert.equal(readableText(""), "");
+});
+test("readableText cleans a whole library in about the time of one replace (efficiency-102)", () => {
+  const unit = `Northfield safety office${String.fromCharCode(3)}room 1979\ncall 555-0142\t${String.fromCharCode(127)}ok `;
+  const library = unit.repeat(Math.ceil(1_500_000 / unit.length));
+  const oneReplace = (t: string) =>
+    t.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, " ");
+  const median = (f: () => unknown) => {
+    const times: number[] = [];
+    for (let i = 0; i < 7; i++) {
+      const start = performance.now();
+      f();
+      times.push(performance.now() - start);
+    }
+    return times.sort((a, b) => a - b)[3];
+  };
+  for (let i = 0; i < 3; i++) {
+    readableText(library);
+    oneReplace(library);
+  }
+  assert.equal(readableText(library), oneReplace(library));
+  const ratio = median(() => readableText(library)) / median(() => oneReplace(library));
+  // A character-by-character loop measured about 6.5 times one replace here.
+  assert.ok(ratio < 3, `readableText took ${ratio.toFixed(1)} times one replace`);
+});
 test("a policy question that says 'how many' is not taken for a records question", () => {
   for (const question of [
     "How many doctors must the employer offer me for a back injury?",

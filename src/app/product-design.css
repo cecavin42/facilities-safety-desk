@@ -1,4 +1,9 @@
 /* Facilities Safety Desk product design tokens. */
+/* A link to a cited passage, or a field reached by the keyboard, stops below
+   the sticky top bar (74px high) instead of under it. WCAG 2.4.11. */
+html {
+  scroll-padding-top: 6rem;
+}
 :root {
   --background: #f5f7f9;
   --foreground: #20333d;
@@ -19,7 +24,7 @@ body {
   padding: 5px 16px;
   text-align: center;
   background: #edf3f4;
-  color: #627780;
+  color: #5c7079;
   font-size: 11px;
   line-height: 16px;
   border-bottom: 1px solid #e1e9eb;
@@ -121,7 +126,7 @@ body {
   margin: 0 14px 11px;
   font-size: 9px;
   letter-spacing: 1.5px;
-  color: #6f919d;
+  color: #7898a3;
   font-weight: 650;
 }
 .nav-section-second {
@@ -276,7 +281,7 @@ body {
   border-radius: 7px;
   padding: 0 11px;
   height: 38px;
-  color: #9aacb5;
+  color: #5f7682;
   background: #fafbfc;
 }
 .global-search input {
@@ -286,6 +291,11 @@ body {
   background: transparent;
   font-size: 11px;
   color: var(--ink);
+}
+/* The field hides its own outline, so the box shows where the keyboard is. */
+.global-search:focus-within {
+  outline: 2px solid #0f766e;
+  outline-offset: 2px;
 }
 .search-hint {
   border: 1px solid #dfe6e9;
@@ -306,6 +316,10 @@ body {
   background: rgba(128, 158, 168, 0.1);
 }
 .mobile-menu-button {
+  display: none;
+}
+/* On a phone the top search box is hidden; this link to the register's filter takes its place (ux-108). */
+.mobile-search-link {
   display: none;
 }
 .app-main {
@@ -333,23 +347,28 @@ body {
 .page-header > div:first-child {
   max-width: 720px;
 }
-.page-header p {
-  font-size: 12px;
-  line-height: 1.8;
-  color: #778b94;
-  max-width: 700px;
-}
-.page-header p:first-child {
-  font-size: 9px;
-  letter-spacing: 1.3px;
-  color: #248778;
-  font-weight: 650;
+/* page-17: defaults only, in Tailwind's components layer, so the utility
+   classes a page header writes on its paragraphs (text-base, text-slate-600,
+   text-xs, text-teal-800, mt-3) win. Outside a layer they always lost. */
+@layer components {
+  .page-header p {
+    font-size: 13px;
+    line-height: 1.8;
+    color: #61737b;
+    max-width: 700px;
+  }
+  .page-header p:first-child {
+    font-size: 11px;
+    letter-spacing: 1.3px;
+    color: #217d6f;
+    font-weight: 650;
+  }
+  .page-header > div > p:last-child {
+    margin-top: 10px;
+  }
 }
 .page-header h1 {
   margin-top: 7px;
-}
-.page-header > div > p:last-child {
-  margin-top: 10px;
 }
 .app-main h2 {
   letter-spacing: -0.25px;
@@ -373,8 +392,8 @@ body {
     border-color 0.15s,
     box-shadow 0.15s;
 }
+/* The 2px focus ring from globals.css stays; this only tints the border. */
 .control:focus {
-  outline: 0;
   border-color: #5cae9f;
   box-shadow: 0 0 0 3px #16877612;
 }
@@ -457,6 +476,13 @@ body {
   z-index: 2;
   color: #b9d0d8;
 }
+/* A light focus ring on the dark menus: the page ring #0f766e is only 2.61:1 here. */
+.sidenav a:focus-visible,
+.sidenav button:focus-visible,
+.mobile-nav-close:focus-visible {
+  outline: 2px solid #5bd1b7;
+  outline-offset: 2px;
+}
 .dashboard-page {
   display: flex;
   flex-direction: column;
@@ -469,7 +495,7 @@ body {
   gap: 24px;
 }
 .section-kicker {
-  color: #7d909a;
+  color: #60727c;
   font-size: 9px;
   letter-spacing: 1.7px;
   font-weight: 600;
@@ -488,7 +514,7 @@ body {
   display: flex;
   align-items: center;
   gap: 7px;
-  color: #7a9097;
+  color: #5f737a;
   font-size: 10px;
   white-space: nowrap;
   padding-bottom: 2px;
@@ -650,7 +676,7 @@ body {
 .chart-loading {
   height: 202px;
   padding: 40px;
-  color: #99aab2;
+  color: #5e737d;
   font-size: 11px;
   background: linear-gradient(110deg, #fff, #f9fbfb, #fff);
 }
@@ -727,7 +753,7 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  color: #298573;
+  color: #277d6c;
   font-size: 10px;
   font-weight: 550;
   white-space: nowrap;
@@ -746,7 +772,7 @@ body {
   border-top: 1px solid #f1f4f5;
   border-bottom: 1px solid #eef2f4;
   font-size: 9px;
-  color: #95a5ad;
+  color: #62757f;
   font-weight: 500;
 }
 .recent-row {
@@ -900,7 +926,7 @@ body {
   min-height: 45px;
   border-top: 1px solid #edf2f4;
   font-size: 10px;
-  color: #718994;
+  color: #5e737d;
 }
 .quick-actions a:first-of-type {
   margin-top: 13px;
@@ -915,7 +941,7 @@ body {
 .dashboard-empty {
   text-align: center;
   padding: 42px 20px;
-  color: #8ba0a9;
+  color: #5d737d;
 }
 .dashboard-empty > svg {
   margin: 0 auto 15px;
@@ -1030,7 +1056,7 @@ body {
   width: 44px;
   height: 44px;
   background: #eef7f4;
-  color: #328e7c;
+  color: #2b7b6c;
   border: 1px solid #d9ece5;
   border-radius: 12px;
   margin-bottom: 23px;
@@ -1069,7 +1095,7 @@ body {
   position: absolute;
   right: 3px;
   top: 3px;
-  color: #8ca1ab;
+  color: #5c737e;
 }
 .signin-submit {
   width: 100%;
@@ -1200,6 +1226,13 @@ body {
   .global-search {
     display: none;
   }
+  .mobile-search-link {
+    display: inline-flex;
+    margin-left: auto;
+    margin-right: 6px;
+    min-height: 36px;
+    color: var(--ink);
+  }
   .workspace-topbar {
     padding: 10px 20px;
     justify-content: space-between;
@@ -1289,7 +1322,6 @@ body {
     display: none;
   }
   .signin-kicker {
-    font-size: 7px;
     letter-spacing: 1.2px;
   }
   .signin-campus {
@@ -1324,8 +1356,10 @@ body {
   .page-header h1 {
     font-size: 25px;
   }
-  .page-header p:last-child {
-    font-size: 12px;
+  @layer components {
+    .page-header p:last-child {
+      font-size: 13px;
+    }
   }
   .btn-primary,
   .btn-secondary,
@@ -1346,18 +1380,12 @@ body {
   .topbar-create span {
     font-size: 10px;
   }
-  .metric-top {
-    font-size: 10px;
-  }
   .metric-icon {
     width: 27px;
     height: 27px;
   }
   .metric-icon svg {
     width: 16px;
-  }
-  .metric-bottom {
-    font-size: 8px;
   }
   .dashboard-footer {
     flex-direction: column;
@@ -1368,14 +1396,7 @@ body {
     grid-template-columns: minmax(0, 1fr) 92px;
   }
   .status-badge {
-    font-size: 8px;
     padding: 5px 6px;
-  }
-  .recent-report-name strong {
-    font-size: 10px;
-  }
-  .recent-report-name small {
-    font-size: 8px;
   }
   .recent-report-name > i {
     display: none;
@@ -1443,7 +1464,7 @@ body {
 .connection-strip b {
   font-weight: 400;
   margin: 0 8px;
-  color: #bac6cb;
+  color: #5e737c;
 }
 .connection-error {
   border: 1px solid #f0cec8;
@@ -1498,7 +1519,7 @@ body {
   height: 36px;
   border: 1px solid #e6eef0;
   border-radius: 7px;
-  color: #7eaaa7;
+  color: #507976;
   background: #f8fbfa;
   flex-shrink: 0;
 }
@@ -1540,7 +1561,7 @@ body {
   white-space: nowrap;
 }
 .row-toggle {
-  color: #9bb0b8;
+  color: #59747e;
   min-width: 30px;
   min-height: 40px;
 }
@@ -1567,7 +1588,7 @@ body {
 }
 .register-details dt {
   font-size: 9px;
-  color: #9aaab2;
+  color: #5f737d;
   margin-bottom: 5px;
   text-transform: uppercase;
   letter-spacing: 0.7px;
@@ -1575,7 +1596,7 @@ body {
 .register-details dd {
   font-size: 11px;
   line-height: 1.7;
-  color: #5d7682;
+  color: #5b737f;
   overflow-wrap: anywhere;
 }
 .register-status-label {
@@ -1583,7 +1604,7 @@ body {
   margin-top: 22px;
   max-width: 230px;
   font-size: 11px;
-  color: #69838e;
+  color: #5d737d;
 }
 .register-status-label select {
   margin-top: 7px;
@@ -1685,24 +1706,10 @@ body {
 .side-profile small {
   font-size: 10px;
 }
+/* Phones keep the desktop type size for small text; narrow rows hide columns instead (ux-603). */
 @media (max-width: 420px) {
-  .metric-bottom {
-    font-size: 9px;
-  }
   .recent-location {
     display: none;
-  }
-  .recent-report-name small {
-    font-size: 9px;
-  }
-  .recent-report-name strong {
-    font-size: 11px;
-  }
-  .status-badge {
-    font-size: 9px;
-  }
-  .dashboard-footer {
-    font-size: 10px;
   }
 }
 .filter-panel {
@@ -1727,7 +1734,7 @@ body {
   background: #fcfdfd;
   border-radius: 7px;
   padding: 0 12px;
-  color: #9aadb7;
+  color: #5e7784;
   height: 43px;
 }
 .filter-search input {
@@ -1762,7 +1769,7 @@ body {
 .filter-count {
   font-size: 9px;
   background: #e6f3ed;
-  color: #308874;
+  color: #2a7866;
   padding: 1px 5px;
   border-radius: 4px;
 }
@@ -1904,13 +1911,19 @@ body {
 .signin-form > p,
 .signin-access-note,
 .signin-panel-footer {
-  color: #647681;
+  color: #61727d;
 }
 .global-search input::placeholder,
 .filter-search input::placeholder,
-.signin-form input::placeholder {
-  color: #647681;
+.signin-form input::placeholder,
+#safety-question::placeholder {
+  color: #61727d;
   opacity: 1;
+}
+/* The utility grey (slate-500) is 4.4 to 1 on the page's grey background.
+   This shade of it is 4.6 to 1 there and darker still on white. */
+.text-slate-500 {
+  color: #5f718a;
 }
 .status-open {
   color: #946713;
@@ -1940,7 +1953,7 @@ body {
   border-radius: 9px;
   background: #f2f9f6;
   padding: 15px 18px;
-  color: #388573;
+  color: #347c6b;
 }
 .access-callout > svg {
   flex-shrink: 0;
@@ -1953,7 +1966,7 @@ body {
 .access-callout p {
   font-size: 11px;
   line-height: 1.8;
-  color: #647d77;
+  color: #5d756f;
   margin-top: 3px;
 }
 .member-section {
@@ -1979,11 +1992,11 @@ body {
   padding: 3px 7px;
   background: #f0f4f5;
   border-radius: 5px;
-  color: #718994;
+  color: #5c717b;
 }
 .member-section-heading small {
   font-size: 11px;
-  color: #718994;
+  color: #5e737d;
 }
 .member-row {
   display: flex;
@@ -2005,7 +2018,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #6c9a87;
+  color: #507566;
   font-size: 10px;
   font-weight: 600;
   flex-shrink: 0;
@@ -2022,18 +2035,18 @@ body {
 .member-identity > p:last-child {
   font-size: 10px;
   margin-top: 4px;
-  color: #6d838e;
+  color: #60737d;
 }
 .member-state {
   font-size: 9px;
   background: #edf7f1;
-  color: #347e5f;
+  color: #337b5d;
   padding: 4px 8px;
   border-radius: 4px;
 }
 .member-disabled {
   background: #f3f4f5;
-  color: #7f8d95;
+  color: #637078;
 }
 .member-role {
   width: 170px;
@@ -2049,7 +2062,7 @@ body {
   gap: 5px;
   min-height: 42px;
   font-size: 10px;
-  color: #6e8792;
+  color: #5d737c;
 }
 .member-enable input {
   accent-color: #228f7e;
@@ -2132,5 +2145,17 @@ body {
     width: 70%;
     right: -10%;
     bottom: -25px;
+  }
+}
+/* ux-602: iPhone Safari zooms into a field whose text is under 16px. On a phone
+   every form field gets 16px text; desktop sizes stay; page zoom stays allowed. */
+@media (max-width: 760px) {
+  .control,
+  .advanced-filter-label .control,
+  .signin-form input,
+  .filter-search input,
+  .filter-status select,
+  .member-role select {
+    font-size: 16px;
   }
 }

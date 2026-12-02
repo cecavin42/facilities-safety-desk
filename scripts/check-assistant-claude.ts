@@ -12,6 +12,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { Client, localSetup } from "./readiness-client";
+import { PERSONAL_QUESTION_LOGGED } from "../src/lib/question-log";
 import { STUB_KEY, startClaudeStub, type StubMode } from "./claude-stub";
 
 async function main() {
@@ -73,8 +74,10 @@ async function main() {
       const {
         rows: [log],
       } = await pool.query(
-        "SELECT answered,model_written,model,model_outcome,input_tokens,output_tokens FROM question_log WHERE question=$1 ORDER BY asked_at DESC, id DESC LIMIT 1",
-        [q],
+        // A question turned away as personal is logged without its words
+        // (safety-502): the newest row of this check with either text.
+        "SELECT answered,model_written,model,model_outcome,input_tokens,output_tokens FROM question_log WHERE question = ANY($1) AND asked_at >= $2 ORDER BY asked_at DESC, id DESC LIMIT 1",
+        [[q, PERSONAL_QUESTION_LOGGED], started],
       );
       return {
         q,
@@ -201,6 +204,13 @@ async function main() {
       assert.match(r.answer.notice, /unavailable/, mode);
       assert.equal(r.log.model_outcome, outcome);
       assert.equal(r.calls, 1, `${mode}: a failed call must not be retried`);
+      if (mode !== "refuse") {
+        // cost-101: no usage came back, so the tokens are unknown, not 0,
+        // and the row still names the model that was tried.
+        assert.equal(r.log.model, body.model, mode);
+        assert.equal(r.log.input_tokens, null, mode);
+        assert.equal(r.log.output_tokens, null, mode);
+      }
       if (mode === "slow")
         assert.ok(
           r.elapsedMs < stub.state.delayMs,
@@ -240,7 +250,7 @@ async function main() {
     // Leave the local question statistics as they were.
     await pool.query(
       "DELETE FROM question_log WHERE question = ANY($1) AND asked_at >= $2",
-      [asked, started],
+      [[...asked, PERSONAL_QUESTION_LOGGED], started],
     );
     await stub.close();
     await pool.end();

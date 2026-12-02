@@ -25,6 +25,7 @@ import {
   type EmbeddingProvider,
   type SemanticSearch,
 } from "../src/lib/assistant/semantic";
+import { configuredSemantic } from "../src/lib/assistant/semantic-search";
 import { answerWithTrace } from "../src/lib/assistant/service";
 import {
   passagesForWriter,
@@ -474,6 +475,46 @@ test("a person leaving the page is not counted against the provider", async () =
   assert.equal(calls.length, 1);
 });
 
+test("safety-403: a provider refusing one question's text does not switch search by meaning off for the next question", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"] });
+  const REFUSED = "What did the Northfield mold report from 1979 say? Call 555-0123.";
+  const inner = standInEmbeddings(SAME);
+  const calls: string[] = [];
+  const provider: EmbeddingProvider = {
+    id: inner.id,
+    async embed(texts, kind, signal) {
+      calls.push(texts[0]);
+      // The provider refuses this one text (a 4xx other than 401/403/404/429).
+      if (texts[0] === REFUSED) throw new EmbeddingError("bad-request");
+      return inner.embed(texts, kind, signal);
+    },
+  };
+  const search = await searchWith(provider);
+  // The refused question falls back to keywords on its own.
+  assert.equal(await semanticRanking(REFUSED, CATALOG, search), undefined);
+  // The next question, from anyone, is still ranked by meaning at once.
+  assert.equal((await semanticRanking(BADGE_QUESTION, CATALOG, search))!.ids[0], "nf-badge-1");
+  assert.deepEqual(calls, [REFUSED, BADGE_QUESTION]);
+});
+
+test("safety-403 guard: every provider-wide failure still leaves the provider alone for half a minute", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"] });
+  for (const reason of ["auth", "model-not-found", "rate-limit", "server", "timeout", "network", "bad-response", "aborted"]) {
+    const { provider, calls } = countingProvider(undefined, () => Promise.reject(new EmbeddingError(reason)));
+    const search = await searchWith(provider);
+    assert.equal(await semanticRanking(PISTOL, CATALOG, search), undefined, reason);
+    search.provider.embed = countingProvider().provider.embed;
+    assert.equal(await semanticRanking(BADGE_QUESTION, CATALOG, search), undefined, `${reason}: still paused`);
+    assert.equal(calls.length, 1, reason);
+  }
+  // A thrown error that is not a named one also pauses.
+  const { provider } = countingProvider(undefined, () => Promise.reject(new Error("boom")));
+  const search = await searchWith(provider);
+  assert.equal(await semanticRanking(PISTOL, CATALOG, search), undefined);
+  search.provider.embed = countingProvider().provider.embed;
+  assert.equal(await semanticRanking(BADGE_QUESTION, CATALOG, search), undefined);
+});
+
 const QUESTIONS = [
   MOLD_QUESTION,
   PISTOL,
@@ -761,6 +802,43 @@ test("indexing: a busy provider is tried again with smaller requests; a refusal 
   assert.deepEqual(await indexVersion(broken.db, inner, VERSION, passages), { passages: 100, already: 0, embedded: 0, tokens: 0, stopped: "store" });
 });
 
+test("rag-304 indexing: tokens the provider billed are counted even when the reply check or the database write fails", async () => {
+  // Invented Northfield passages; the stand-in provider bills 400 tokens per passage.
+  const passages = Array.from({ length: 100 }, (_, i) => ({ id: `${VERSION}:${i + 1}`, text: `Northfield 1979 drill note ${i + 1}: call the warden desk at 555-0142.` }));
+  const inner = standInEmbeddings(SAME);
+  const billed: number[] = [];
+  const billing = (short = false): EmbeddingProvider => ({
+    id: inner.id,
+    async embed(texts, kind, signal) {
+      const { vectors } = await inner.embed(texts, kind, signal);
+      billed.push(400 * texts.length);
+      return { vectors: short ? vectors.slice(1) : vectors, tokens: 400 * texts.length };
+    },
+  });
+  // A database that reads fine but refuses every insert.
+  const store = fakeDatabase();
+  const noInsert = {
+    async query(sql: string, params: unknown[]) {
+      if (/^INSERT INTO passage_embeddings/.test(sql)) throw new Error("insert refused");
+      return (store.db as { query: (s: string, p: unknown[]) => Promise<unknown> }).query(sql, params);
+    },
+  } as never;
+  const failedWrite = await indexVersion(noInsert, billing(), VERSION, passages);
+  assert.deepEqual(failedWrite, { passages: 100, already: 0, embedded: 0, tokens: 25_600, stopped: "store" });
+  assert.equal(store.rows.size, 0);
+  // A billed reply with too few vectors is refused, and its tokens still count.
+  billed.length = 0;
+  const shortReply = await indexVersion(fakeDatabase().db, billing(true), VERSION, passages);
+  // Since rag-301 a refused reply is narrowed down to single passages (three refused, then stop); every billed try counts.
+  assert.deepEqual(shortReply, { passages: 100, already: 0, embedded: 0, tokens: 152_400, refused: [`${VERSION}:1`, `${VERSION}:2`, `${VERSION}:3`], stopped: "bad-response" });
+  assert.equal(shortReply.tokens, billed.reduce((a, b) => a + b, 0));
+  // Guard: a run that succeeds counts each billed batch once, no more.
+  billed.length = 0;
+  const fine = await indexVersion(fakeDatabase().db, billing(), VERSION, passages);
+  assert.deepEqual(fine, { passages: 100, already: 0, embedded: 100, tokens: 40_000 });
+  assert.equal(fine.tokens, billed.reduce((a, b) => a + b, 0));
+});
+
 test("stored vectors: only a vector made from the passage's present text counts, and a complete version is read once", async (t) => {
   t.mock.timers.enable({ apis: ["Date"] });
   const store = fakeDatabase();
@@ -799,4 +877,133 @@ test("stored vectors: only a vector made from the passage's present text counts,
   // A catalog that did not come from the database has no versions, so no vectors.
   assert.equal((await search.vectors(CATALOG)).size, 0);
   assert.equal(await semanticRanking(PISTOL, CATALOG, search), undefined);
+});
+
+// rag-204: the held search must follow a new key or address, not only a new
+// model name. Invented values only (Northfield stand-in keys, loopback ports).
+test("rag-204: the search by meaning follows a new key or address, and stays put while nothing changes", () => {
+  const base = {
+    NODE_ENV: "test",
+    ASSISTANT_EMBEDDINGS_API_KEY: "northfield-test-key-0101",
+    ASSISTANT_EMBEDDINGS_BASE_URL: "http://127.0.0.1:3461",
+  } as const;
+  const first = configuredSemantic({ ...base });
+  assert.ok(first, "a key turns the search on");
+  // Guard: the same settings keep the same search (the vectors stay held).
+  assert.equal(configuredSemantic({ ...base }), first);
+  // A rotated key with the same model and address gets a new search.
+  const rotated = configuredSemantic({ ...base, ASSISTANT_EMBEDDINGS_API_KEY: "northfield-test-key-0102" });
+  assert.ok(rotated);
+  assert.notEqual(rotated, first);
+  // A new address with the same key and model gets a new search.
+  const moved = configuredSemantic({ ...base, ASSISTANT_EMBEDDINGS_API_KEY: "northfield-test-key-0102", ASSISTANT_EMBEDDINGS_BASE_URL: "http://127.0.0.1:3979" });
+  assert.ok(moved);
+  assert.notEqual(moved, rotated);
+  // Guards: a new time limit still gets a new search, and no key still means off.
+  const slower = configuredSemantic({ ...base, ASSISTANT_EMBEDDINGS_API_KEY: "northfield-test-key-0102", ASSISTANT_EMBEDDINGS_BASE_URL: "http://127.0.0.1:3979", ASSISTANT_EMBEDDINGS_TIMEOUT_MS: "1979" });
+  assert.notEqual(slower, moved);
+  assert.equal(configuredSemantic({ NODE_ENV: "test" }), null);
+});
+
+// efficiency-202: a change of case or spacing is the same question. It must not
+// pay for a second embedding or a second model call. Written by Claude.
+const MOLD_VARIANT = "  how do I report  mold, and how fast does FACILITIES inspect it ?";
+
+test("[efficiency-202] the question's embedding is reused for the same question in other case or spacing", async () => {
+  const counted = countingProvider();
+  const search = await searchWith(counted.provider);
+  const first = await semanticRanking(MOLD_QUESTION, CATALOG, search);
+  const second = await semanticRanking(MOLD_VARIANT, CATALOG, search);
+  const queries = counted.calls.filter((c) => c.kind === "query");
+  assert.equal(queries.length, 1);
+  assert.deepEqual(second, first);
+  // Guards: the provider is sent the question as typed, and another question
+  // is still embedded on its own.
+  assert.deepEqual(queries[0].texts, [MOLD_QUESTION]);
+  await semanticRanking(BADGE_QUESTION, CATALOG, search);
+  assert.equal(counted.calls.filter((c) => c.kind === "query").length, 2);
+});
+
+test("[efficiency-202] the model's answer is reused for the same question in other case or spacing", async () => {
+  const { createServer } = await import("node:http");
+  const reply = full(point("Report suspected mold to Facilities Services at 555-0142."));
+  const bodies: string[] = [];
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk) => (body += chunk));
+    req.on("end", () => {
+      bodies.push(body);
+      res.setHeader("Content-Type", "application/json");
+      res.end(
+        JSON.stringify({
+          id: "msg_stand_in_" + bodies.length,
+          type: "message",
+          role: "assistant",
+          model: "stand-in-model",
+          content: [{ type: "text", text: reply }],
+          stop_reason: "end_turn",
+          stop_sequence: null,
+          usage: { input_tokens: 900, output_tokens: 120 },
+        }),
+      );
+    });
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const port = (server.address() as { port: number }).port;
+  const saved = {
+    key: process.env.ASSISTANT_CLAUDE_API_KEY,
+    base: process.env.ASSISTANT_CLAUDE_BASE_URL,
+  };
+  process.env.ASSISTANT_CLAUDE_API_KEY = "made-up-test-key";
+  process.env.ASSISTANT_CLAUDE_BASE_URL = `http://127.0.0.1:${port}`;
+  try {
+    const first = await answerWithTrace(MOLD_QUESTION, undefined, CATALOG, undefined, null);
+    assert.equal(first.trace?.outcome, "written");
+    assert.equal(bodies.length, 1);
+    const second = await answerWithTrace(MOLD_VARIANT, undefined, CATALOG, undefined, null);
+    assert.equal(second.trace?.outcome, "cached");
+    assert.equal(bodies.length, 1);
+    assert.deepEqual(second.answer, first.answer);
+    // Guards: the model was sent the question as typed, and a different
+    // question still reaches the model.
+    assert.ok(bodies[0].includes(JSON.stringify(MOLD_QUESTION).slice(1, -1)));
+    await answerWithTrace("Who handles mold larger than 10 square feet?", undefined, CATALOG, undefined, null);
+    assert.equal(bodies.length, 2);
+  } finally {
+    server.close();
+    if (saved.key === undefined) delete process.env.ASSISTANT_CLAUDE_API_KEY;
+    else process.env.ASSISTANT_CLAUDE_API_KEY = saved.key;
+    if (saved.base === undefined) delete process.env.ASSISTANT_CLAUDE_BASE_URL;
+    else process.env.ASSISTANT_CLAUDE_BASE_URL = saved.base;
+  }
+});
+
+// robustness-504: the text that is embedded is cleaned inside the store, not
+// by each caller. A caller that hands indexVersion the raw PDF text (with an
+// invisible control character) must still produce a vector the search uses.
+test("robustness-504: a passage indexed from raw text with a control character is still found by meaning", async () => {
+  const store = fakeDatabase();
+  const provider = standInEmbeddings(SAME);
+  const raw = "Firearms are prohibited\u0007in every Northfield building since 1979. Call Campus Safety at 555-0199.";
+  const cleaned = raw.replace("\u0007", " ");
+  const catalog = catalogOf(
+    [upload("nf-weapons", "Northfield Weapons Policy", VERSION)],
+    [{ id: "nf-weapons-1", docId: "nf-weapons", label: "page 3", text: cleaned }],
+  );
+  const search = storedSearch(() => store.db, provider, 2500);
+  // The caller forgot to clean the text.
+  const done = await indexVersion(store.db, provider, VERSION, [{ id: "nf-weapons-1", text: raw }]);
+  assert.equal(done.embedded, 1);
+  assert.deepEqual([...(await search.vectors(catalog)).keys()], ["nf-weapons-1"]);
+  // Indexing the cleaned text afterwards sends nothing: it is the same text.
+  const again = await indexVersion(store.db, provider, VERSION, [{ id: "nf-weapons-1", text: cleaned }]);
+  assert.equal(again.embedded, 0);
+});
+
+test("robustness-504 guard: clean text, tabs and line breaks keep the fingerprint they had, so stored vectors stay valid", async () => {
+  const store = fakeDatabase();
+  const provider = standInEmbeddings(SAME);
+  const text = "Northfield drill, 1979:\tline one\nline two\r\nCall 555-0111.";
+  await indexVersion(store.db, provider, VERSION, [{ id: "nf-drill-1", text }]);
+  assert.equal([...store.rows.values()][0].text_hash, textHash(text));
 });

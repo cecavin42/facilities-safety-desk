@@ -4,11 +4,17 @@ export default function OverviewChart({
 }: {
   records: IncidentRecord[];
 }) {
-  const now = new Date();
+  // Event dates are Central calendar dates, so the window follows Chicago's month.
+  const [year, month] = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Chicago",
+    year: "numeric",
+    month: "2-digit",
+  })
+    .format(new Date())
+    .split("-")
+    .map(Number);
   const months = Array.from({ length: 6 }, (_, i) => {
-    const d = new Date(
-      Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 5 + i, 1),
-    );
+    const d = new Date(Date.UTC(year, month - 1 - 5 + i, 1));
     const key = d.toISOString().slice(0, 7);
     return {
       key,

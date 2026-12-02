@@ -20,6 +20,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { claudeTransport } from "../src/lib/assistant/claude-client";
 import { claudeSettings } from "../src/lib/assistant/claude-settings";
 import { embeddingSettings } from "../src/lib/assistant/embedding-settings";
+import { PRICES } from "../src/lib/assistant/model-cost";
 import { answerWithTrace } from "../src/lib/assistant/service";
 import { activeCatalog } from "../src/lib/sources";
 
@@ -36,14 +37,6 @@ type Question = {
   // The least number of different documents the answer must cite, for
   // questions where two documents disagree.
   documents?: number;
-};
-
-// US dollars per million tokens, input and output, for prompts up to 100,000
-// tokens. Read on 2026-11-03; check the current price list before quoting.
-const PRICES: Record<string, [number, number]> = {
-  "claude-haiku-5-5": [0.1, 0.5],
-  "claude-sonnet-5-5": [2, 10],
-  "claude-opus-5-5": [4, 20],
 };
 
 function argument(name: string) {

@@ -2,7 +2,12 @@
 
 import { useState } from "react";
 
-import { DataTable, HorizontalBars, StackedColumns } from "@/components/Charts";
+import {
+  DataTable,
+  HorizontalBars,
+  StackedColumns,
+  whereRows,
+} from "@/components/Charts";
 
 import Filters, { EMPTY_FILTERS, applyFilters } from "@/components/Filters";
 
@@ -12,7 +17,7 @@ import DataStatus from "@/components/DataStatus";
 
 import { downloadText, toCsv } from "@/lib/csv";
 
-import { recordsToCsv } from "@/lib/export";
+import { EXPORT_NOTICE, exportRecords } from "@/lib/export";
 
 import {
   EQUIPMENT,
@@ -22,7 +27,12 @@ import {
   type IncidentRecord,
 } from "@/lib/options";
 
-import { assistantWindow, monthSeries } from "@/lib/analytics";
+import {
+  assistantWindow,
+  costMeasures,
+  monthSeries,
+  monthTypeCounts,
+} from "@/lib/analytics";
 
 import { filterError } from "@/lib/record-view";
 
@@ -83,18 +93,11 @@ export default function ReportsPage() {
 
   const timeline = monthSeries(rows, filters.from, filters.to);
 
-  const byMonth = timeline.months.map((m) => ({
-    label: m.label,
-    values: EVENT_TYPES.map(
-      (type) =>
-        rows.filter(
-          (r) => r.eventDate.startsWith(m.key) && r.eventType === type,
-        ).length,
-    ),
-  }));
+  const byMonth = monthTypeCounts(rows, timeline.months, EVENT_TYPES);
 
   const byLocation = countBy(rows, "location", LOCATIONS);
   const byEquipment = countBy(rows, "equipment", EQUIPMENT);
+  const cost = costMeasures(rows);
 
   const assistant = assistantWindow(questions);
   const answeredPct = assistant.selected.length
@@ -118,11 +121,16 @@ export default function ReportsPage() {
         `Event type: ${type}`,
         rows.filter((r) => r.eventType === type).length,
       ]),
-      ...byLocation.map((r) => [`Location: ${r.label}`, r.value]),
-      ...byEquipment.map((r) => [`Equipment: ${r.label}`, r.value]),
+      ...whereRows(byLocation, byEquipment),
       ...countBy(rows, "severity", SEVERITIES).map((r) => [
         `Severity: ${r.label}`,
         r.value,
+      ]),
+      ["Lost-time cases (days away from work)", cost.lostTimeCases],
+      ["Days away from work (total)", cost.daysAway],
+      ...timeline.months.map((m) => [
+        `Days away from work: ${m.label}`,
+        cost.daysAwayIn(m.key),
       ]),
       [
         "Assistant period (independent of record filters)",
@@ -133,7 +141,10 @@ export default function ReportsPage() {
         "Assistant responses marked answered (%) - not accuracy",
         answeredPct ?? "N/A",
       ],
-      ...assistant.declined.map(([q, n]) => [`Unanswered or partial: ${q}`, n]),
+      ...assistant.declinedAll.map(([q, n]) => [`Unanswered or partial: ${q}`, n]),
+      ["Assistant model-written answers", assistant.usage.modelWritten],
+      ["Assistant input tokens", assistant.usage.inputTokens],
+      ["Assistant output tokens", assistant.usage.outputTokens],
     ];
 
     downloadText(
@@ -180,14 +191,17 @@ export default function ReportsPage() {
             <button
               disabled={!rows.length}
               className="no-print min-h-11 text-sm font-semibold text-teal-800 underline"
+              title={EXPORT_NOTICE}
               onClick={() =>
-                downloadText("filtered-incidents.csv", recordsToCsv(rows))
+                exportRecords("filtered-incidents.csv", rows, "reports").catch(
+                  (e: Error) => window.alert(e.message),
+                )
               }
             >
               Export {rows.length} matching records
             </button>
           </div>
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
             {[
               [rows.length, "Matching records"],
               [rows.filter((r) => r.eventType === "Injury").length, "Injuries"],
@@ -199,6 +213,7 @@ export default function ReportsPage() {
                 rows.filter((r) => r.status !== "Closed").length,
                 "Open or under review",
               ],
+              [cost.daysAway, "Days away from work (total)"],
             ].map(([value, label]) => (
               <div
                 key={label}
@@ -227,8 +242,13 @@ export default function ReportsPage() {
               </p>
             ) : (
               <>
-                <StackedColumns data={byMonth} names={[...EVENT_TYPES]} />
+                <StackedColumns
+                  title="Incidents over time"
+                  data={byMonth}
+                  names={[...EVENT_TYPES]}
+                />
                 <DataTable
+                  caption="Incidents over time"
                   head={["Month", ...EVENT_TYPES, "Total"]}
                   rows={byMonth.map((m) => [
                     m.label,
@@ -255,12 +275,41 @@ export default function ReportsPage() {
               </div>
             </div>
             <DataTable
+              caption="Where incidents happen"
               head={["Category", "Count"]}
-              rows={[
-                ...byLocation.map((r) => [r.label, r.value]),
-                ...byEquipment.map((r) => [r.label, r.value]),
-              ]}
+              rows={whereRows(byLocation, byEquipment)}
             />
+          </Card>
+
+          <Card
+            title="How serious"
+            description="Matching records by severity, and the days away from work they recorded. Lost-time cases and days away drive the cost of incidents."
+          >
+            <div className="grid gap-8 md:grid-cols-2">
+              <div>
+                <h3 className="mb-4 font-semibold">Severity</h3>
+                <HorizontalBars data={cost.bySeverity} />
+              </div>
+              <div>
+                <h3 className="mb-4 font-semibold">Days away from work</h3>
+                <p className="text-sm text-slate-700">
+                  {cost.daysAway} days across {cost.lostTimeCases} lost-time{" "}
+                  {cost.lostTimeCases === 1 ? "case" : "cases"}.
+                </p>
+                {!timeline.warning && cost.daysAway > 0 && (
+                  <ul className="mt-3 space-y-1 text-sm">
+                    {timeline.months.map((m) => (
+                      <li key={m.key} className="flex justify-between gap-3">
+                        <span className="text-slate-700">{m.label}</span>
+                        <span className="font-semibold tabular-nums">
+                          {cost.daysAwayIn(m.key)}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </div>
           </Card>
 
           <Card
@@ -281,30 +330,68 @@ export default function ReportsPage() {
               </p>
             </div>
             <StackedColumns
+              title="Assistant coverage"
               data={assistant.weeks}
               names={["Answered", "Partial / unsupported"]}
               height={150}
               unit="questions"
             />
             <DataTable
-              head={["Week beginning", "Answered", "Partial / unsupported"]}
-              rows={assistant.weeks.map((w) => [w.start, ...w.values])}
+              caption="Assistant coverage"
+              head={[
+                "Week beginning",
+                "Answered",
+                "Partial / unsupported",
+                "Model-written answers",
+                "Input tokens",
+                "Output tokens",
+              ]}
+              rows={assistant.weeks.map((w) => [w.start, ...w.values, ...w.usage])}
             />
+            <p className="mt-3 text-sm leading-6 text-slate-600">
+              Model use: answers written by the model and the tokens it used,
+              per week. Tokens drive the model cost and include model attempts
+              that were not shown.
+            </p>
             <h3 className="mb-3 mt-6 font-semibold">Questions to review</h3>
-            {assistant.declined.length ? (
-              <ol className="space-y-3">
-                {assistant.declined.map(([q, n]) => (
-                  <li
-                    key={q}
-                    className="flex items-start justify-between gap-3 rounded-lg bg-slate-50 p-3 text-sm"
-                  >
-                    <span className="break-words leading-6">{q}</span>
-                    <span className="rounded-full bg-white px-2 py-1 text-xs font-bold">
-                      {n}
-                    </span>
-                  </li>
-                ))}
-              </ol>
+            {assistant.declinedAll.length ? (
+              <>
+                <ol className="space-y-3">
+                  {assistant.declined.map(([q, n]) => (
+                    <li
+                      key={q}
+                      className="flex items-start justify-between gap-3 rounded-lg bg-slate-50 p-3 text-sm"
+                    >
+                      <span className="break-words leading-6">{q}</span>
+                      <span className="rounded-full bg-white px-2 py-1 text-xs font-bold">
+                        {n}
+                      </span>
+                    </li>
+                  ))}
+                </ol>
+                {assistant.declinedAll.length > assistant.declined.length ? (
+                  <details className="mt-3 text-sm">
+                    <summary className="cursor-pointer font-semibold text-slate-700">
+                      Show the other{" "}
+                      {assistant.declinedAll.length - assistant.declined.length} of{" "}
+                      {assistant.declinedAll.length} questions
+                    </summary>
+                    <ol className="mt-3 space-y-3">
+                      {assistant.declinedAll.slice(assistant.declined.length).map(([q, n]) => (
+                        <li
+                          key={q}
+                          className="flex items-start justify-between gap-3 rounded-lg bg-slate-50 p-3"
+                        >
+                          <span className="break-words leading-6">{q}</span>
+                          <span className="rounded-full bg-white px-2 py-1 text-xs font-bold">
+                            {n}
+                          </span>
+                        </li>
+                      ))}
+                    </ol>
+                  </details>
+                ) : null}
+              </>
             ) : (
               <p className="text-sm text-slate-500">
                 No partial or unsupported questions in this period.

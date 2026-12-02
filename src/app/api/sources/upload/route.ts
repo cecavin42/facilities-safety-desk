@@ -11,7 +11,7 @@ import { createSource } from "@/lib/sources";
 export const maxDuration = 60;
 export async function POST(request: Request) {
   try {
-    const user = await requireFreshAdmin(request);
+    const user = await requireFreshAdmin(request, "sources");
     const origin = request.headers.get("origin");
     if (
       request.headers.get("sec-fetch-site") === "cross-site" ||
@@ -20,7 +20,9 @@ export async function POST(request: Request) {
       throw new HttpError("Cross-site uploads are not allowed.", 403);
     if (!request.headers.get("content-type")?.startsWith("multipart/form-data"))
       throw new HttpError("Choose a source file.", 415);
-    const limit = 5_100_000;
+    // A 4 MB file plus the form's fields, below the host's 4.5 MB body limit,
+    // so that this route's own 413 is the one the page receives.
+    const limit = 4_400_000;
     if (Number(request.headers.get("content-length")) > limit)
       throw new HttpError("File is too large.", 413);
     const reader = request.body?.getReader();

@@ -1,9 +1,10 @@
 import "server-only";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { hashPassword } from "better-auth/crypto";
 import { database } from "./database";
 import { transaction } from "./db/repository";
 import { HttpError } from "./server-access";
+import { requireAdminInTransaction } from "./admin-check";
 import { authOrigins } from "./auth-url";
 export async function issueRecovery(actorId: string, userId: string) {
   if (authOrigins().preview)
@@ -14,12 +15,7 @@ export async function issueRecovery(actorId: string, userId: string) {
   if (actorId === userId)
     throw new HttpError("Another administrator must authorize your recovery.");
   return transaction(database(), async (client) => {
-    const actor = await client.query(
-      "SELECT id FROM \"user\" WHERE id=$1 AND role='admin' AND COALESCE(banned,false)=false FOR SHARE",
-      [actorId],
-    );
-    if (!actor.rowCount)
-      throw new HttpError("Administrator access is required.", 403);
+    await requireAdminInTransaction(client, actorId);
     const target = await client.query(
       'SELECT id FROM "user" WHERE id=$1 AND COALESCE(banned,false)=false FOR UPDATE',
       [userId],
@@ -59,10 +55,12 @@ export async function redeemRecovery(token: string, password: string) {
     );
   const hash = createHash("sha256").update(token).digest("hex");
   await transaction(database(), async (client) => {
+    // A link works only while the manager who issued it is still an active
+    // manager.
     const {
       rows: [row],
     } = await client.query(
-      'SELECT r.user_id FROM account_recovery r JOIN "user" u ON u.id=r.user_id WHERE r.token_hash=$1 AND r.used_at IS NULL AND r.expires_at>now() AND COALESCE(u.banned,false)=false FOR UPDATE OF r,u',
+      'SELECT r.user_id FROM account_recovery r JOIN "user" u ON u.id=r.user_id JOIN "user" i ON i.id=r.issued_by AND i.role=\'admin\' AND COALESCE(i.banned,false)=false WHERE r.token_hash=$1 AND r.used_at IS NULL AND r.expires_at>now() AND COALESCE(u.banned,false)=false FOR UPDATE OF r,u',
       [hash],
     );
     if (!row)
@@ -80,6 +78,21 @@ export async function redeemRecovery(token: string, password: string) {
     await client.query('DELETE FROM "session" WHERE "userId"=$1', [
       row.user_id,
     ]);
+    // wiring-502: the new password works at once. The sign-in route's count
+    // of wrong passwords for this address (auth_attempts, keyed by an HMAC of
+    // the lower-case address, api/auth/[...all]/route.ts) is cleared, as a
+    // right password would clear it. The lock itself is unchanged.
+    const {
+      rows: [owner],
+    } = await client.query('SELECT email FROM "user" WHERE id=$1', [
+      row.user_id,
+    ]);
+    if (typeof owner?.email === "string")
+      await client.query("DELETE FROM auth_attempts WHERE key=$1", [
+        createHmac("sha256", process.env.BETTER_AUTH_SECRET!)
+          .update(owner.email.trim().toLowerCase())
+          .digest("hex"),
+      ]);
     await client.query(
       "UPDATE account_recovery SET used_at=now() WHERE user_id=$1 AND used_at IS NULL",
       [row.user_id],

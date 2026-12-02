@@ -9,6 +9,7 @@ import {
   LoaderCircle,
 } from "lucide-react";
 import Brand from "@/components/Brand";
+import { signInErrorMessage } from "@/lib/sign-in-message";
 export default function SignIn() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -31,18 +32,12 @@ export default function SignIn() {
         }),
       });
       if (!response.ok) {
-        setError(
-          response.status === 429
-            ? "Too many attempts. Wait 15 minutes before trying again."
-            : response.status >= 500
-              ? "Sign-in is not available. Ask the administrator to check the server setup."
-              : "Unable to sign in. Check your email and password, or ask an administrator about access.",
-        );
+        setError(signInErrorMessage(response));
         return;
       }
       const result = await response.json();
       setPassword("");
-      window.location.replace(result.twoFactorRedirect ? "/verify" : "/");
+      window.location.replace(result.twoFactorRedirect ? "/verify" : "/assistant");
     } catch {
       setError("Could not reach sign-in. Check your connection and retry.");
     } finally {
@@ -97,7 +92,7 @@ export default function SignIn() {
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               required
-              disabled={busy}
+              readOnly={busy}
             />
             <label htmlFor="signin-password">Password</label>
             <div className="password-control">
@@ -110,7 +105,9 @@ export default function SignIn() {
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 required
-                disabled={busy}
+                // Read-only, not disabled, while signing in: a disabled field
+                // loses keyboard focus, so after a refusal typing went nowhere.
+                readOnly={busy}
               />
               <button
                 className="icon-button"

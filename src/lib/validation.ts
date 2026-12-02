@@ -1,6 +1,8 @@
 import {
   EQUIPMENT,
   EVENT_TYPES,
+  FIELD_LABELS,
+  FORM_FIELDS,
   LOCATIONS,
   SEVERITIES,
   SHIFTS,
@@ -13,6 +15,7 @@ import {
   type Severity,
   type Shift,
 } from "./options";
+import { localDate } from "./app-time";
 
 export type ValidationResult =
   | { ok: true; record: Omit<IncidentRecord, "id" | "createdAt" | "status"> }
@@ -22,12 +25,24 @@ function isoDate(d: Date) {
   return d.toISOString().slice(0, 10);
 }
 
+// The database counts characters (one per letter or emoji); JavaScript's
+// .length counts UTF-16 code units (two for an emoji). The rules below count
+// the way the database does, so a text the form accepts is one it can save.
+function characters(text: string) {
+  return Array.from(text).length;
+}
+// Control characters other than tab and line breaks. The database refuses a
+// NUL outright, and none of them belongs in a report.
+const CONTROL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/;
+
 function oneOf<T extends string>(list: readonly T[], value: string): value is T {
   return (list as readonly string[]).includes(value);
 }
 
 // `today` is a YYYY-MM-DD string so the same rules give the same answer in tests.
-export function validateReport(input: ReportInput, today = isoDate(new Date())): ValidationResult {
+// Left out, it is today on the organisation's calendar, not the server's (UTC):
+// in the evening the two differ, and "not in the future" is meant locally.
+export function validateReport(input: ReportInput, today = localDate()): ValidationResult {
   const v = (k: FormField) => (input[k] ?? "").trim();
   const errors: Partial<Record<FormField, string>> = {};
 
@@ -53,7 +68,7 @@ export function validateReport(input: ReportInput, today = isoDate(new Date())):
   const buildingName = v("buildingName");
   if (location === "Inside a campus building") {
     if (!buildingName) errors.buildingName = "Building name is required when the location is inside a campus building.";
-    else if (buildingName.length < 2 || buildingName.length > 80) errors.buildingName = "Building name must be 2 to 80 characters.";
+    else if (characters(buildingName) < 2 || characters(buildingName) > 80) errors.buildingName = "Building name must be 2 to 80 characters.";
   }
 
   const shift = v("shift");
@@ -85,19 +100,23 @@ export function validateReport(input: ReportInput, today = isoDate(new Date())):
 
   const description = v("description");
   if (!description) errors.description = "Description is required.";
-  else if (description.length < 20 || description.length > 2000)
-    errors.description = `Description must be 20 to 2,000 characters (it is ${description.length}).`;
+  else if (characters(description) < 20 || characters(description) > 2000)
+    errors.description = `Description must be 20 to 2,000 characters (it is ${characters(description)}).`;
 
   const immediateAction = v("immediateAction");
-  if (immediateAction.length > 1000) errors.immediateAction = "Immediate action taken must be 1,000 characters or fewer.";
+  if (characters(immediateAction) > 1000) errors.immediateAction = "Immediate action taken must be 1,000 characters or fewer.";
 
   const reporterName = v("reporterName");
   if (!reporterName) errors.reporterName = "Reporter name is required.";
-  else if (reporterName.length < 2 || reporterName.length > 80) errors.reporterName = "Reporter name must be 2 to 80 characters.";
+  else if (characters(reporterName) < 2 || characters(reporterName) > 80) errors.reporterName = "Reporter name must be 2 to 80 characters.";
 
   const reporterEmail = v("reporterEmail");
   if (!reporterEmail) errors.reporterEmail = "Reporter email is required.";
   else if (reporterEmail.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(reporterEmail)) errors.reporterEmail = "Reporter email must be a valid email address of at most 254 characters.";
+
+  for (const field of FORM_FIELDS)
+    if (CONTROL.test(input[field] ?? ""))
+      errors[field] = `${FIELD_LABELS[field]} holds a character that cannot be saved (a control character). Remove it and try again.`;
 
   if (Object.keys(errors).length > 0) return { ok: false, errors };
 

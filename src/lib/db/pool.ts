@@ -19,12 +19,30 @@ export function createPool(connectionString = process.env.DATABASE_URL) {
   const pool = new Pool({
     connectionString: withFullSslVerification(connectionString),
     max: 3,
-    connectionTimeoutMillis: 10_000,
+    // Waiting for a connection outlasts the statement limit, so a request
+    // queued behind three stuck statements is served once they are stopped.
+    connectionTimeoutMillis: 20_000,
     idleTimeoutMillis: 10_000,
     statement_timeout: 15_000,
+    // A transaction left open without a statement frees its connection.
+    idle_in_transaction_session_timeout: 30_000,
     allowExitOnIdle: true,
   });
   // Never log connection strings or raw driver errors (which can contain credentials).
-  pool.on("error", () => console.error("An idle database connection failed."));
+  // Only the short SQLSTATE or socket code (for example 57P01, ECONNRESET) is kept.
+  pool.on("error", (error) => {
+    const code = (error as { code?: unknown }).code;
+    console.error("An idle database connection failed.", {
+      code: typeof code === "string" && /^[A-Z0-9_]{1,32}$/i.test(code) ? code : "unknown",
+    });
+  });
+  // The pool stops listening to a connection's errors while it is checked
+  // out, so a drop inside a transaction would raise an uncaught 'error' event.
+  // The request itself still fails with the query's own error.
+  pool.on("connect", (client) =>
+    client.on("error", () =>
+      console.error("A database connection failed while in use."),
+    ),
+  );
   return pool;
 }

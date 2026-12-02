@@ -23,7 +23,7 @@ export async function GET(request: Request, context: Context) {
 }
 export async function PATCH(request: Request, context: Context) {
   try {
-    const user = await requireFreshAdmin(request);
+    const user = await requireFreshAdmin(request, "sources");
     const body = await readBody(request, 2048);
     if (
       !["active", "retired"].includes(body.state as string) ||

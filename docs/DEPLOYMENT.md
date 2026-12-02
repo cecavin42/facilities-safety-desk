@@ -7,7 +7,7 @@ Everything here is done in the Vercel and GitHub websites and in the app itself.
 ## What changes on the live site
 
 - Every page and every data request requires sign-in, except the sign-in page and the one-time recovery-link page. There is no public view.
-- Existing records stay. The database changes add tables, columns and indexes; they change or remove no existing data.
+- Existing records stay. The database changes add tables, columns, indexes and audit entries. Apart from two, they change or remove no existing data: migration 007 retires three reference documents (nothing is deleted), and `010_two_factor_one_per_user` removes duplicate authenticator rows from a table that is empty while MFA is switched off.
 - The deployment creates the first administrator from settings you add in step 1.
 - Vercel previews ask for sign-in. By default a preview cannot sign in, because it shares the live database; the optional setup under "Previews that can sign in" gives each preview its own copy of the database, and then previews work the way the instructor showed, this pull request's included.
 
@@ -29,7 +29,7 @@ Everything here is done in the Vercel and GitHub websites and in the app itself.
 | `FSA_ADMIN_EMAIL` | Your email address. You sign in with it | Remove after step 4 |
 | `FSA_ADMIN_PASSWORD` | A password of 15 to 128 characters. Save it in your password manager now; Vercel will not show it again, and until a second administrator exists it is the only way in | Remove after step 4 |
 
-`DATABASE_URL` is already set from the shared-storage work. Leave it as it is.
+`DATABASE_URL` is already set from the shared-storage work. Keep it. The build stops if it does not ask for an encrypted connection (for example `sslmode=require`); see "What the production build does".
 
 - Keep the private copy of `BETTER_AUTH_SECRET` somewhere safe, for example a password manager. A backup can only be restored with the same value.
 - Do not put any of these values in GitHub, Drive or a `NEXT_PUBLIC_` variable.
@@ -48,6 +48,8 @@ The build command in `vercel.json` runs five steps in order:
    - No administrator exists yet and the three administrator settings are absent. This stops the site from going live with nobody able to sign in.
    - A setting for AI-written answers is malformed, or a setting whose name starts with `NEXT_PUBLIC_` holds a Claude key (see "AI-written answers").
    - A setting for semantic search is malformed, or a setting whose name starts with `NEXT_PUBLIC_` holds an embeddings key (see "Semantic search").
+   - `DATABASE_URL`, or `DATABASE_URL_UNPOOLED` if it is set, does not ask for an encrypted connection: it has neither an `sslmode` nor `ssl=true` (or `ssl=1`), or a weak `sslmode` such as `disable` or `allow` (`prefer`, `require`, `verify-ca` and `verify-full` pass; with `uselibpqcompat=true` only `verify-full` passes). The build also stops when the two addresses name different databases.
+   - AI-written answers and semantic search are both on, and `ASSISTANT_CLAUDE_TIMEOUT_MS` and `ASSISTANT_EMBEDDINGS_TIMEOUT_MS` add up to more than 25000. A setting that is not set counts with its default (15000 and 2500); a Claude value above 20000 counts as 20000, and an embeddings value above 7000 as 7000.
    Once an administrator exists, leftover administrator settings are ignored and never block a deployment.
 2. `npm run db:setup` applies the migrations that have not run yet and loads the two bundled source documents. It is safe to run again: existing reports, statuses and question logs are kept. All pending migrations run in one transaction, so a failure leaves the database as it was. If it fails, the log names the migration file and the database error. On a preview build this step is skipped unless the preview has its own database (see the end of this guide).
 3. `npm run embeddings:index -- --build` does nothing unless semantic search is on (see "Semantic search"). When it is on, it makes the embeddings that are still missing, for at most four minutes. It never stops the build: if it cannot finish, the assistant keeps using keyword search. Skipped on a preview build unless the preview has its own database.
@@ -65,6 +67,12 @@ The build command in `vercel.json` runs five steps in order:
 | `007_retire_ut_reference_documents` | Adds nothing. It retires the three University of Tennessee reference documents, so they can no longer support an answer. Nothing is deleted: an administrator still sees them in the Source library as retired |
 | `008_question_log_model_usage` | Five columns on the question log: whether the answer shown was written by the model, which model, how the attempt ended, and the tokens in and out. They stay empty while AI-written answers are off |
 | `009_passage_embeddings` | One table for passage embeddings: the source version, the passage, the embedding model, and the vector as a plain array of numbers. It needs no extension and stays empty while semantic search is off |
+| `010_two_factor_one_per_user` | Adds nothing new. It allows one authenticator (MFA) row per account: duplicates are removed (a verified row is kept), `userId` becomes unique, and the unused index on the encrypted secret is dropped. The table is empty while MFA is switched off |
+| `010_question_log_scope_rule`, `010_question_log_stop_reason` | One column each on the question log: why an unanswered question is kept out of the managers' review list, and where each question ended. Both stay empty on rows logged before |
+| `010_used_totp_codes` | One table and one index for authenticator codes that were already accepted, so one code signs in once. Each row holds the account id and a hash of the code; rows older than two minutes are cleared at the next code check. It stays empty while MFA is switched off |
+| `010_auth_attempts_resets_index` | One index on the sign-in attempt counts, for their clean-up |
+| `010_audit_migration_007_retirements` | Adds no table. It writes one audit entry for each document version that migration 007 retired, so the audit page shows those retirements. It adds nothing on a second run |
+| `011_question_limit_holds` | One table (`question_holds`) and one index: one row for each question that the hourly question limit let through and that is still being answered. The row is removed once its answer is logged or has failed; a row left by a cut-off request counts for one hour and is removed the next time that account asks |
 
 ## After the merge
 
@@ -118,9 +126,9 @@ The 150 sample records and any reports already in the database have no owner. Ad
 In Vercel, open **Deployments**, find the row marked **Production** just below the current one, open its menu (⋮) and choose **Instant Rollback**. Pick a Production row, not a Preview row: if the menu offers **Promote to Production**, you are on a preview. Do not use GitHub's **Revert** button; it failed in class on November 5 and it is not needed.
 
 - On Vercel's free plan this is offered only for the deployment right before the current one. If you need to roll back, do it before merging any other pull request.
-- A rollback does not touch the database. The new tables, your administrator account and the team's accounts all stay. The previous version does not read them, and its storage tests pass against a database that has all six migrations applied.
+- A rollback does not touch the database. The new tables, your administrator account and the team's accounts all stay. The previous version does not read them. Its storage tests passed against a database that had the first six migrations applied; this was not checked again for the later ones (007 to 011).
 - Leave the two settings you kept in place.
-- While rolled back, the site is the old version: no sign-in, and all records are visible to anyone with the address.
+- While rolled back, the site runs the previous production version.
 - After a rollback, Vercel stops putting new merges live on its own. Check the fix on its preview or on a computer before merging it. When its deployment shows Ready, open that deployment's menu (⋮) under **Deployments** and choose **Promote**; the project's **Overview** page offers the same under the production deployment. The accounts created earlier work again. Do not repeat steps 1 to 4.
 
 This was rehearsed on a separate Vercel test project on November 5. The sign-in version was rolled back to the version without sign-in in a few seconds. That older version worked against the database that already had the new tables. After the rollback was undone, the accounts were still there and sign-in worked. It has not been rehearsed on the team's project.
@@ -163,6 +171,11 @@ Optional, and off until a key is added. Without the key the assistant answers ex
 | `ASSISTANT_CLAUDE_API_KEY` | The API key | Tick **Production**. Tick **Preview** as well when a tester should see AI-written answers on a preview before the merge. Choose **Sensitive** so Vercel never shows the value again |
 | `ASSISTANT_CLAUDE_BASE_URL` | Only when the key came with an address of its own | Must start with `https://`. Leave it out for a key from the Anthropic console |
 | `ASSISTANT_CLAUDE_MODEL` | Optional | The default is `claude-haiku-5-5`, the model the spec names. `claude-opus-5-5` gave fuller answers in the November 15 test and cost about forty times as much per answer (see **Cost**). `claude-sonnet-5-5` is priced at twenty times Haiku and was not measured |
+| `ASSISTANT_CLAUDE_EFFORT` | Optional: `low`, `medium` or `high` | The default is `low`, the effort the **Cost** numbers were measured at. `medium` or `high` lets the model spend more of its 4,096-token output room on thinking, which raises the cost per answer and makes cut-off replies more likely; a cut-off reply is paid for and not shown. Not measured |
+| `ASSISTANT_CLAUDE_TIMEOUT_MS` | Optional: 1000 to 25000 | How long a question waits for the model before the passages are shown without an AI-written answer. The default is 15000. A value above 20000 is held to 20000. Whatever the value, all outside waits of one question end 24 seconds after the question arrives |
+| `ASSISTANT_CLAUDE_DAILY_CALLS_PER_ACCOUNT` | Optional: a whole number from 0 to 1000000 | How many model calls one signed-in account may cause in the last 24 hours. Past it, questions get the passages with a notice instead of an AI-written answer. The default is 200. A value out of range turns AI writing off |
+| `ASSISTANT_CLAUDE_DAILY_CALLS` | Optional: a whole number from 0 to 1000000 | The same limit for all accounts together. The default is 2000 |
+| `ASSISTANT_QUESTIONS_PER_HOUR` | Optional: a whole number of 1 or more | How many questions one signed-in account may ask in 60 minutes, with or without AI writing; declined questions count too. Past it, a question gets a message to try again later. The default is 60. Any other value is ignored, and 60 applies |
 
 Then redeploy: **Deployments**, the latest one, **Redeploy**. A setting applies from the next deployment. The build log then says `Assistant AI writing: on (model claude-haiku-5-5).`
 
@@ -174,7 +187,7 @@ Then redeploy: **Deployments**, the latest one, **Redeploy**. A setting applies 
 
 **The checks on every answer.** Each point must cite a passage that was sent. Every number in a point, with the unit it counts, must be in a passage the point cites. So must every quoted phrase, phone number, email address and link. An answer that fails is not shown.
 
-**Cost.** Measured against the real API on November 15, 2026, with 23 test questions of which 17 reached the model, at the prices read on November 3, 2026. A call used about 5,400 tokens in and 360 out.
+**Cost.** Measured against the real API on November 15, 2026, at effort `low` (the default), with 23 test questions of which 17 reached the model, at the prices read on November 3, 2026. A call used about 5,400 tokens in and 360 out.
 
 | Model | Cost per answer | Per 1,000 answers | Typical wait | Slowest |
 | --- | --- | --- | --- | --- |
@@ -202,11 +215,11 @@ Then redeploy. The build log says `Assistant semantic search: on (voyage:voyage-
 
 **Two things to do in the Atlas account first.** Add a payment method, then switch off **Help Improve Voyage AI Models** under **Organization Settings**. The first 200 million tokens for each model are free and this site needs well under one million, so nothing is charged. But without a payment method the account stays in the free trial tier, whose rate limits are lower (the documentation does not give the numbers), and the switch cannot be changed. The switch decides whether the texts sent may be used to improve Voyage's models. Switch it off before any document that is not public is embedded. On the account used for the November 16 test, the switch was locked until a payment method was added and showed off afterwards.
 
-**The index.** A new upload is embedded when it is uploaded, within 20 seconds; the upload never fails because of it. Whatever is missing is tried again when the version is activated. Documents that were in the Source library before the key was added are embedded by `npm run embeddings:index`. That command also runs as a step of every Vercel build: it embeds what is missing, takes at most four minutes, prints one line, and never fails the build. Until every active passage has its embedding, the assistant uses keyword search and sends nothing to the provider, and a Safety manager sees "not yet indexed for search by meaning" beside such a document in the Source library. If the build log shows fewer passages indexed than there are, redeploy to continue; nothing made is lost.
+**The index.** A new upload is embedded when it is uploaded, within 20 seconds; the upload never fails because of it. Whatever is missing is tried again when the version is activated. Documents that were in the Source library before the key was added are embedded by `npm run embeddings:index`. That command also runs as a step of every Vercel build: it embeds what is missing, takes at most four minutes, prints one line, and never fails the build. Until every active passage has its embedding, the assistant uses keyword search and sends nothing to the provider, and a Safety manager sees "not yet indexed for search by meaning" beside such a document in the Source library. If the build log shows fewer passages indexed than there are, redeploy to continue; nothing made is lost. The exception is a passage the provider refuses on its own: the log names it (`refused by the provider: <passage id>`), every other passage is still indexed, and a redeploy will not add it until that passage's text changes. While such a passage is in an active version, the assistant keeps using keyword search.
 
 **What leaves the site.** To Voyage AI, at upload and at indexing: the text of every passage, including passages of documents that are not public. For each question that passes the scope rules and is not answered by a tested guide: the question. Nothing about the person asking. This is a second outside service. Decide as a team whether that is acceptable for documents that are not public before adding the key.
 
-**Where the vectors are kept, and why this is not pgvector.** The spec says "pgvector for retrieval". This version stores each embedding in an ordinary PostgreSQL table (`passage_embeddings`, a `real[]` column, migration 009) and compares them in the app: the exact cosine similarity of the question with every active passage, in memory. It does not use the pgvector extension and it has no vector index. The reasons:
+**Where the vectors are kept, and why this is not pgvector.** The first draft of the spec said "pgvector for retrieval". This version stores each embedding in an ordinary PostgreSQL table (`passage_embeddings`, a `real[]` column, migration 009) and compares them in the app: the exact cosine similarity of the question with every active passage, in memory. It does not use the pgvector extension and it has no vector index. The reasons:
 
 - At this size it is exact and fast. Comparing one question with 1,041 vectors of 1,024 numbers and sorting takes about one millisecond. The vectors are about 4 MB and are read once per server start (0.3 to 0.4 seconds on the test computer).
 - One code path runs everywhere. The PostgreSQL that `npm run auth:local` starts ships no `vector` extension, so a pgvector query could not be run on a development computer or in a local check. The hosted database (Neon) has the extension.
@@ -293,8 +306,8 @@ Checked on the same Vercel test project on November 8, 2026, after the preview c
 
 Not checked:
 
-- This version has not been deployed to the team's Vercel project. The first time it runs there will be the live site.
-- Applying migrations 002 to 006 to the real production database.
+- This version has not run as the team's live site. On the team's Vercel project it has run only as previews of its pull request; the first time it runs as the live site will be the merge.
+- Applying the migrations that the production database has not run yet to the real production database. Which ones those are was not read from the production database for this guide; migrations 002 to 011 were run only on local and test databases by the people who wrote them.
 - Account recovery links and backup and restore have not been exercised on a hosted site.
 - Neon's per-preview database branch on a Git-connected project.
 

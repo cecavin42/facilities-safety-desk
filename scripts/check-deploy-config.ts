@@ -4,13 +4,70 @@
 // Vercel then keeps serving the previous deployment. Setting values are never printed.
 //
 // Preview builds: a preview without a database of its own (PREVIEW_DB_SETUP not
-// set) has no sign-in, so nothing is checked. A preview with PREVIEW_DB_SETUP=1
+// set) has no sign-in, so only browser-visible keys are checked. A preview with PREVIEW_DB_SETUP=1
 // is checked like production, and stops if its Preview settings are incomplete.
+import { pathToFileURL } from "node:url";
 import { createPool } from "../src/lib/db/pool";
-import { claudeSettings } from "../src/lib/assistant/claude-settings";
-import { embeddingSettings } from "../src/lib/assistant/embedding-settings";
+import {
+  claudeSettings,
+  publicClaudeKeyProblems,
+} from "../src/lib/assistant/claude-settings";
+import {
+  embeddingSettings,
+  publicEmbeddingsKeyProblems,
+} from "../src/lib/assistant/embedding-settings";
 
-function settingProblems(env: NodeJS.ProcessEnv, target: string) {
+const LOCAL_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
+
+// The connection must be encrypted with the server's certificate checked
+// (pg 8 treats prefer, require and verify-ca as verify-full; see
+// src/lib/db/pool.ts). A database on the same computer is exempt.
+function encryptionProblem(name: string, address: URL) {
+  if (LOCAL_HOSTS.has(address.hostname.toLowerCase())) return undefined;
+  const mode = address.searchParams.get("sslmode")?.toLowerCase();
+  const libpq = address.searchParams.get("uselibpqcompat") === "true";
+  const ssl = address.searchParams.get("ssl");
+  const strong = libpq
+    ? mode === "verify-full"
+    : mode
+      ? ["prefer", "require", "verify-ca", "verify-full"].includes(mode)
+      : ssl === "true" || ssl === "1";
+  if (strong) return undefined;
+  return mode
+    ? `${name} sets sslmode=${mode}${libpq ? " with uselibpqcompat=true" : ""}, which leaves the database connection unencrypted or the server unchecked. Use sslmode=verify-full (or require)`
+    : `${name} has no sslmode, so the database connection would not be encrypted. Add sslmode=verify-full (or require)`;
+}
+
+// The provider's pooled host name differs from the direct one only by "-pooler".
+const databaseOf = (address: URL) =>
+  `${address.hostname.toLowerCase().replace(/^([^.]+)-pooler\./, "$1.")}${decodeURIComponent(address.pathname)}`;
+
+// Migrations and the administrator check use DATABASE_URL_UNPOOLED first, the
+// app uses DATABASE_URL: both must name one database. Values are never printed.
+function addressProblems(env: NodeJS.ProcessEnv) {
+  const addresses: [string, URL][] = [];
+  for (const name of ["DATABASE_URL", "DATABASE_URL_UNPOOLED"]) {
+    const value = env[name];
+    if (!value) continue;
+    // An address that cannot be read is reported by the database step.
+    try {
+      addresses.push([name, new URL(value)]);
+    } catch {}
+  }
+  const problems = addresses
+    .map(([name, address]) => encryptionProblem(name, address))
+    .filter((problem): problem is string => Boolean(problem));
+  if (
+    addresses.length === 2 &&
+    databaseOf(addresses[0][1]) !== databaseOf(addresses[1][1])
+  )
+    problems.push(
+      "DATABASE_URL_UNPOOLED names a different database from DATABASE_URL (host or database name), so migrations would change another database than the one the app uses",
+    );
+  return problems;
+}
+
+export function settingProblems(env: NodeJS.ProcessEnv, target: string) {
   const required =
     target === "preview"
       ? ["DATABASE_URL", "BETTER_AUTH_SECRET"]
@@ -42,6 +99,8 @@ function settingProblems(env: NodeJS.ProcessEnv, target: string) {
       problems.push("BETTER_AUTH_URL is not a valid URL");
     }
   }
+  if (target === "production" || target === "preview")
+    problems.push(...addressProblems(env));
   return problems;
 }
 
@@ -97,6 +156,18 @@ async function main() {
   const env = process.env;
   const target = env.VERCEL_ENV ?? "local";
   if (target === "preview" && env.PREVIEW_DB_SETUP !== "1") {
+    // A key in a browser-visible setting stops every build, previews included.
+    const exposed = [
+      ...publicClaudeKeyProblems(env),
+      ...publicEmbeddingsKeyProblems(env),
+    ];
+    if (exposed.length) {
+      console.error(
+        `Preview build stopped:\n${exposed.map((problem) => `- ${problem}`).join("\n")}\nRemove these from the Preview settings. See docs/DEPLOYMENT.md.`,
+      );
+      process.exitCode = 1;
+      return;
+    }
     console.log(
       'Preview build: sign-in is off on this preview, because it has no database of its own. To review by preview, see docs/DEPLOYMENT.md, "Previews that can sign in".',
     );
@@ -149,6 +220,17 @@ async function main() {
         ? "Assistant semantic search: off until its settings are fixed."
         : "Assistant semantic search: off (ASSISTANT_EMBEDDINGS_API_KEY is not set). Passages are found by keywords.",
   );
+  // One question waits for its embedding, then for Claude (no retry), and the
+  // question route stops at 30 seconds (route.ts in the ask folder). About 5
+  // seconds stay for the database, so the passages can still answer in time.
+  if (
+    claude.on &&
+    embeddings.on &&
+    claude.timeoutMs + embeddings.timeoutMs > 25_000
+  )
+    problems.push(
+      "ASSISTANT_CLAUDE_TIMEOUT_MS and ASSISTANT_EMBEDDINGS_TIMEOUT_MS together must be 25000 or less (the question route stops at 30 seconds)",
+    );
   const list = problems.map((problem) => `- ${problem}`).join("\n");
   if (!problems.length) {
     console.log(
@@ -171,7 +253,9 @@ async function main() {
   }
 }
 
-main().catch(() => {
-  console.error("The deployment settings check could not run.");
-  process.exitCode = 1;
-});
+// Runs when started as a script; a test imports settingProblems alone.
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href)
+  main().catch(() => {
+    console.error("The deployment settings check could not run.");
+    process.exitCode = 1;
+  });

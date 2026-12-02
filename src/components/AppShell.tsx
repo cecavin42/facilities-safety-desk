@@ -1,9 +1,10 @@
 "use client";
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { ChevronRight, Menu, Plus, Search, X } from "lucide-react";
 import Nav from "./Nav";
+import { setTopSearch } from "@/lib/top-search";
 const titles: Record<string, string> = {
   "/": "Overview",
   "/records": "Incident register",
@@ -17,15 +18,22 @@ const titles: Record<string, string> = {
 };
 export default function AppShell({ children }: { children: ReactNode }) {
   const path = usePathname();
+  const router = useRouter();
+  const search = useRef<HTMLInputElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const [open, setOpen] = useState(false);
   function close() {
     dialog.current?.close();
     setOpen(false);
   }
+  // Close the phone menu when the address changes another way than a menu
+  // link (browser Back or Forward); the dialog's onClose then sets open=false.
+  useEffect(() => {
+    dialog.current?.close();
+  }, [path]);
   return (
     <div className="app-shell">
-      <aside className="desktop-sidebar no-print">
+      <aside className="desktop-sidebar no-print" aria-label="Site menu">
         <Nav />
       </aside>
       <div className="workspace-body">
@@ -52,10 +60,19 @@ export default function AppShell({ children }: { children: ReactNode }) {
             action="/records"
             method="get"
             role="search"
+            onSubmit={(e) => {
+              // The words go to the register in memory, not into the address.
+              e.preventDefault();
+              const input = search.current;
+              if (!input) return;
+              setTopSearch(input.value);
+              input.value = "";
+              router.push("/records");
+            }}
           >
             <Search size={17} aria-hidden="true" />
             <input
-              name="q"
+              ref={search}
               type="search"
               aria-label="Search reports"
               placeholder="Search reports…"
@@ -65,6 +82,14 @@ export default function AppShell({ children }: { children: ReactNode }) {
               ↵
             </span>
           </form>
+          <Link
+            href="/records"
+            className="icon-button mobile-search-link"
+            aria-label="Search reports"
+            title="Search reports"
+          >
+            <Search size={20} aria-hidden="true" />
+          </Link>
           <Link href="/report" className="btn-primary topbar-create">
             <Plus size={16} aria-hidden="true" />
             <span>New report</span>

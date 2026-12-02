@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   Search,
   SlidersHorizontal,
@@ -21,6 +21,7 @@ export default function Filters({
   value: FilterState;
   onChange: (f: FilterState) => void;
 }) {
+  const searchRef = useRef<HTMLInputElement>(null);
   const [advanced, setAdvanced] = useState(
     Boolean(
       value.from ||
@@ -35,6 +36,9 @@ export default function Filters({
     (event: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
       onChange({ ...value, [key]: event.target.value });
   const error = filterError(value);
+  // ux-308: the panel stays open while the date error is set, so the error
+  // never describes From and To fields that are hidden.
+  const open = advanced || Boolean(error);
   const active = Object.values(value).filter(Boolean).length;
   const select = (
     key: keyof FilterState,
@@ -58,6 +62,7 @@ export default function Filters({
           <Search size={16} aria-hidden="true" />
           <span className="sr-only">Search ID or report text</span>
           <input
+            ref={searchRef}
             type="search"
             value={value.search}
             onChange={set("search")}
@@ -79,8 +84,8 @@ export default function Filters({
         </label>
         <button
           type="button"
-          className={`btn-secondary filter-toggle ${advanced ? "filter-toggle-open" : ""}`}
-          aria-expanded={advanced}
+          className={`btn-secondary filter-toggle ${open ? "filter-toggle-open" : ""}`}
+          aria-expanded={open}
           aria-controls="advanced-filters"
           onClick={() => setAdvanced((v) => !v)}
         >
@@ -95,6 +100,8 @@ export default function Filters({
             onClick={() => {
               onChange({ ...EMPTY_FILTERS });
               setAdvanced(false);
+              // This button disappears once nothing is set; keep focus in the panel.
+              searchRef.current?.focus();
             }}
           >
             <RotateCcw size={12} />
@@ -102,7 +109,7 @@ export default function Filters({
           </button>
         )}
       </div>
-      {advanced && (
+      {open && (
         <div className="advanced-filters" id="advanced-filters">
           <label className="advanced-filter-label">
             From

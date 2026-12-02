@@ -1,13 +1,16 @@
 // Makes the embeddings semantic search needs, for source versions that are
-// already in the database. New uploads are embedded when they are uploaded;
-// this command covers what was there before, and anything a failed call left
-// behind. Safe to repeat: a passage that already has a current embedding is
-// skipped, and nothing is ever deleted.
+// already in the database. Search reads active versions only, so a draft's
+// text is never sent from here; this command covers what was there before,
+// and anything a failed call left behind. Safe to repeat: a passage that
+// already has a current embedding is skipped, and indexing deletes nothing.
 //
-//   npm run embeddings:index               every version that is not retired
-//   npm run embeddings:index -- --all      retired versions too
+//   npm run embeddings:index               every active version
+//   npm run embeddings:index -- --all      drafts and retired versions too
 //   npm run embeddings:index -- --status   counts only; nothing is embedded
 //   npm run embeddings:index -- --build    the form the Vercel build runs
+//   npm run embeddings:index -- --prune    removes the embeddings of retired
+//                                          versions and of other models
+//                                          (with --status: counts only)
 //
 // It sends passage text to the embeddings provider, so it does nothing unless
 // ASSISTANT_EMBEDDINGS_API_KEY is set (or, on a development computer,
@@ -18,7 +21,11 @@
 // simply keeps using keyword search.
 import { configuredProvider } from "../src/lib/assistant/embedding-client";
 import { embeddingSettings } from "../src/lib/assistant/embedding-settings";
-import { indexVersion, storedHashes } from "../src/lib/assistant/embedding-store";
+import {
+  indexVersion,
+  pruneEmbeddings,
+  storedHashes,
+} from "../src/lib/assistant/embedding-store";
 import { passageText, textHash } from "../src/lib/assistant/semantic";
 import { createPool } from "../src/lib/db/pool";
 import { readableText, type SourcePassage } from "../src/lib/source-types";
@@ -71,11 +78,22 @@ async function main() {
       ? AbortSignal.timeout(seconds * 1000)
       : undefined;
   try {
+    if (process.argv.includes("--prune")) {
+      const removed = await pruneEmbeddings(pool, provider.id, {
+        countOnly: statusOnly,
+      });
+      console.log(
+        `Semantic index clean-up (${provider.id}): ${removed.retired} rows of retired versions and ${removed.otherModels} rows of other models ${statusOnly ? "would be removed" : "removed"}.`,
+      );
+      return;
+    }
     const { rows } = await pool.query(
-      `SELECT id, title, state, passages FROM source_versions ${process.argv.includes("--all") ? "" : "WHERE state <> 'retired'"} ORDER BY state, title, version`,
+      `SELECT id, title, state, passages FROM source_versions ${process.argv.includes("--all") ? "" : "WHERE state = 'active'"} ORDER BY state, title, version`,
     );
     const total = { passages: 0, already: 0, embedded: 0, tokens: 0 };
     let stopped: string | undefined;
+    // Passages the provider refused on their own; the run goes on past them.
+    const refused: string[] = [];
     const started = Date.now();
     for (const row of rows) {
       const passages = (row.passages as SourcePassage[]).map((p) => ({
@@ -105,11 +123,16 @@ async function main() {
       total.embedded += result.embedded;
       total.tokens += result.tokens;
       stopped = result.stopped;
+      refused.push(...(result.refused ?? []));
       if (!build)
         console.log(
-          `  ${String(result.already + result.embedded).padStart(4)} of ${String(result.passages).padStart(4)}  ${row.state.padEnd(7)} ${row.title}${result.embedded ? `  (+${result.embedded})` : ""}${result.stopped ? `  stopped: ${result.stopped}` : ""}`,
+          `  ${String(result.already + result.embedded).padStart(4)} of ${String(result.passages).padStart(4)}  ${row.state.padEnd(7)} ${row.title}${result.embedded ? `  (+${result.embedded})` : ""}${result.refused ? `  refused: ${result.refused.length}` : ""}${result.stopped ? `  stopped: ${result.stopped}` : ""}`,
         );
     }
+    // Passage ids only (never their text or a document title).
+    const refusedNote = refused.length
+      ? ` ${refused.length} passage(s) refused by the provider: ${refused.slice(0, 5).join(", ")}${refused.length > 5 ? ", ..." : ""}. A redeploy will not add them until their text changes.`
+      : "";
     const indexed = total.already + total.embedded;
     const complete = indexed === total.passages;
     console.log(
@@ -121,7 +144,11 @@ async function main() {
           ? ""
           : statusOnly
             ? " The assistant uses keyword search until every active passage is indexed."
-            : ` Stopped early (${stopped ?? "unknown"}). Nothing was lost; ${build ? "redeploy" : "run it again"} to continue. The assistant uses keyword search until every active passage is indexed.`),
+            : (stopped
+                ? ` Stopped early (${stopped}). Nothing was lost; ${build ? "redeploy" : "run it again"} to continue.`
+                : "") +
+              refusedNote +
+              " The assistant uses keyword search until every active passage is indexed."),
     );
     if (!complete && !build && !statusOnly) process.exitCode = 1;
   } finally {

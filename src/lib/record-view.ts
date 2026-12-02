@@ -7,6 +7,7 @@ export type FilterState = {
   eventType: string;
   status: string;
   search: string;
+  id: string;
 };
 export const EMPTY_FILTERS: FilterState = {
   from: "",
@@ -16,6 +17,7 @@ export const EMPTY_FILTERS: FilterState = {
   eventType: "",
   status: "",
   search: "",
+  id: "",
 };
 export function filterError(f: FilterState) {
   return f.from && f.to && f.from > f.to
@@ -31,6 +33,7 @@ export function applyFilters(records: IncidentRecord[], f: FilterState) {
     .filter(Boolean);
   return records.filter(
     (r) =>
+      (!f.id || r.id === f.id) &&
       (!f.from || r.eventDate >= f.from) &&
       (!f.to || r.eventDate <= f.to) &&
       (!f.location || r.location === f.location) &&
@@ -65,4 +68,14 @@ export function sortRecords(records: IncidentRecord[], order: SortOrder) {
       a.id.localeCompare(b.id, undefined, { numeric: true });
     return order === "oldest" ? diff : -diff;
   });
+}
+/** The reports filed most recently (filing day, then newest id), for the Overview. */
+export function recentlyFiled(records: IncidentRecord[], count = 5) {
+  return [...records]
+    .sort(
+      (a, b) =>
+        b.createdAt.localeCompare(a.createdAt) ||
+        b.id.localeCompare(a.id, undefined, { numeric: true }),
+    )
+    .slice(0, count);
 }

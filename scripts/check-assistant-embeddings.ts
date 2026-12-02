@@ -30,6 +30,7 @@ import {
   startEmbeddingsStub,
 } from "./embeddings-stub";
 import { Client, localSetup } from "./readiness-client";
+import { PERSONAL_QUESTION_LOGGED } from "../src/lib/question-log";
 
 const HOW_TO_START =
   "Start the app with the five settings named at the top of this script. If the assistant page was opened or this check was run in the last minute, wait a minute and run it again.";
@@ -155,8 +156,10 @@ async function main() {
       const {
         rows: [log],
       } = await pool.query(
-        "SELECT answered,model_written,model_outcome FROM question_log WHERE question=$1 ORDER BY asked_at DESC, id DESC LIMIT 1",
-        [q],
+        // A question turned away as personal is logged without its words
+        // (safety-502): the newest row of this check with either text.
+        "SELECT answered,model_written,model_outcome FROM question_log WHERE question = ANY($1) AND asked_at >= $2 ORDER BY asked_at DESC, id DESC LIMIT 1",
+        [[q, PERSONAL_QUESTION_LOGGED], started],
       );
       return {
         q,
@@ -286,7 +289,7 @@ async function main() {
     // Leave the local question statistics and the index as they were.
     await pool.query(
       "DELETE FROM question_log WHERE question = ANY($1) AND asked_at >= $2",
-      [asked, started],
+      [[...asked, PERSONAL_QUESTION_LOGGED], started],
     );
     await pool.query("DELETE FROM passage_embeddings WHERE model = $1", [
       provider.id,

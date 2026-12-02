@@ -45,6 +45,9 @@ export default function AccountPage() {
       </p>
       <p className="break-all text-sm text-slate-500">{user.email}</p>
       <h2 className="mt-8 text-xl font-semibold">Change password</h2>
+      <p id="pw-rule" className="mt-2 text-sm text-slate-600">
+        A new password needs at least 15 characters (at most 128).
+      </p>
       <form onSubmit={change} className="mt-4 space-y-4">
         {[
           ["currentPassword", "Current password", "current-password"],
@@ -59,9 +62,12 @@ export default function AccountPage() {
               className="control mt-2"
               autoComplete={complete}
               minLength={name === "currentPassword" ? 1 : 15}
+              aria-describedby={
+                name === "currentPassword" ? undefined : "pw-rule"
+              }
               maxLength={128}
               required
-              disabled={busy}
+              readOnly={busy}
             />
           </label>
         ))}

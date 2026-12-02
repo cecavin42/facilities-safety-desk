@@ -3,11 +3,39 @@
 import { useRef, useState } from "react";
 import type { AssistantAnswer } from "@/lib/assistant/answer";
 import { BUNDLED_EXAMPLES, OWN_DOCUMENT_EXAMPLES } from "@/lib/assistant/examples";
+import { AskError, askErrorMessage, incompleteResponse, readAskResponse } from "@/lib/assistant/ask-response";
 
 type Source = { id: string; title: string; dated: string; url: string };
-type Turn = { id: number; question: string; result?: AssistantAnswer; error?: string };
-export default function SafetyAssistant({ sources, ownDocuments = false, aiWriting = false, meaningSearch }: { sources: Source[]; ownDocuments?: boolean; aiWriting?: boolean; meaningSearch?: "voyage" | "ollama" }) {
+// What a failed question says. A sign-in that ended while the page was open
+// answers 401; signing in again in another tab keeps the question here for
+// Retry (page-12).
+export const SESSION_ENDED = "Your session has ended. Sign in again in a new tab, then press Retry question.";
+export function askFailure(status: number, data: unknown): { message: string; signIn: boolean } {
+  if (status === 401) return { message: SESSION_ENDED, signIn: true };
+  const error = (data as { error?: unknown } | null | undefined)?.error;
+  return { message: typeof error === "string" ? error : "The assistant could not complete this request.", signIn: false };
+}
+
+// The two labels above a response. A question a fixed rule turned away (pay,
+// medical, a prompt attack ...) was never looked up, so it is not said to be
+// "Not covered by these sources" (gate-13).
+export function badges(result: AssistantAnswer) {
+  if (result.declined) return { status: "Outside what this assistant answers", method: "Documents not searched" };
+  return {
+    status: result.outcome === "answer" ? "Supported by these sources" : result.outcome === "partial" ? "Partial coverage — check the limits" : "Not covered by these sources",
+    method: result.method === "ai-written" ? "AI-written · check the cited passages" : result.method === "ai-assisted" ? "AI-assisted interpretation · source-backed text" : result.method === "source-guide" ? "Source guide" : "Related-source search",
+  };
+}
+
+type Turn = { id: number; question: string; result?: AssistantAnswer; error?: string; signIn?: boolean };
+// meaningGap (slow-path): given to Safety managers only, when some active
+// passages have no stored vector. Until all have one, search by meaning is
+// held back for nearly every question (every question searches every
+// uploaded passage).
+export default function SafetyAssistant({ sources, ownDocuments = false, aiWriting = false, meaningSearch, meaningGap }: { sources: Source[]; ownDocuments?: boolean; aiWriting?: boolean; meaningSearch?: "voyage" | "ollama"; meaningGap?: { missing: number; total: number } }) {
   const examples = ownDocuments ? OWN_DOCUMENT_EXAMPLES : BUNDLED_EXAMPLES;
+  const outside = [...(meaningSearch === "voyage" ? ["Voyage AI"] : []), ...(aiWriting ? ["Anthropic"] : [])];
+  const outsideNotice = outside.length > 0 ? `Your question is sent to ${outside.join(" and ")} to ${aiWriting ? (outside.length > 1 ? "search and write the answer" : "write the answer") : "search the sources"}.` : "";
   const [question, setQuestion] = useState("");
   const [turns, setTurns] = useState<Turn[]>([]);
   const [busy, setBusy] = useState(false);
@@ -23,20 +51,22 @@ export default function SafetyAssistant({ sources, ownDocuments = false, aiWriti
     const id = ++sequence.current;
     const controller = new AbortController(); request.current = controller;
     setQuestion(text); setBusy(true); setStatus("Checking the available sources. You can cancel without losing your question.");
+    let signIn = false;
     try {
       const response = await fetch("/api/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question: text }), signal: controller.signal });
-      const data = await response.json();
+      if (response.status === 401) { const failure = askFailure(response.status, null); signIn = failure.signIn; throw new AskError(failure.message); }
+      const data = await readAskResponse(response) as AssistantAnswer;
       if (id !== sequence.current) return;
-      if (!response.ok) throw new Error(data.error ?? "The assistant could not complete this request.");
-      if (!Array.isArray(data.sections) || !Array.isArray(data.evidence) || typeof data.answered !== "boolean") throw new Error("The assistant returned an incomplete response. Please retry.");
+      if (!Array.isArray(data.sections) || !Array.isArray(data.evidence) || typeof data.answered !== "boolean") throw incompleteResponse();
       setTurns(t => [{ id, question: text, result: data }, ...t].slice(0, 20));
       setQuestion(""); setStatus("Response ready. Sources and limitations are included below.");
       requestAnimationFrame(() => resultHeading.current?.focus());
     } catch (error) {
       if (id !== sequence.current || controller.signal.aborted) return;
-      const message = error instanceof Error ? error.message : "Could not reach the assistant. Please retry.";
-      setTurns(t => [{ id, question: text, error: message }, ...t].slice(0, 20));
-      setStatus("The question was not completed. Your text has been kept for retry.");
+      const message = askErrorMessage(error);
+      setTurns(t => [{ id, question: text, error: message, signIn }, ...t].slice(0, 20));
+      setStatus(`The question was not completed. ${message} Your text has been kept for retry.`);
+      requestAnimationFrame(() => resultHeading.current?.focus());
     } finally { if (id === sequence.current) { setBusy(false); request.current = null; } }
   }
 
@@ -65,7 +95,8 @@ export default function SafetyAssistant({ sources, ownDocuments = false, aiWriti
         <form onSubmit={e => { e.preventDefault(); void send(question); }} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6" aria-busy={busy}>
           <label htmlFor="safety-question" className="block text-lg font-semibold">What would you like to check?</label>
           <p id="question-help" className="mt-1 text-sm leading-6 text-slate-600">Include the event and the rule you need. Use fictional examples; leave out names and personal medical details.</p>
-          <textarea ref={input} id="safety-question" value={question} onChange={e => setQuestion(e.target.value)} maxLength={500} rows={3} readOnly={busy} aria-describedby="question-help question-count" placeholder="For example: Does a hospital visit just for observation need to be reported?" className="mt-4 w-full resize-y rounded-xl border border-slate-400 px-4 py-3 text-base leading-6 outline-none focus:border-teal-700 focus:ring-2 focus:ring-teal-700" />
+          {outsideNotice && <p id="question-sharing" className="mt-1 text-sm leading-6 text-slate-600">{outsideNotice}</p>}
+          <textarea ref={input} id="safety-question" value={question} onChange={e => setQuestion(e.target.value)} maxLength={500} rows={3} readOnly={busy} aria-describedby={outsideNotice ? "question-help question-sharing question-count" : "question-help question-count"} placeholder="For example: Does a hospital visit just for observation need to be reported?" className="mt-4 w-full resize-y rounded-xl border border-slate-400 px-4 py-3 text-base leading-6 outline-none focus:border-teal-700 focus:ring-2 focus:ring-teal-700" />
           <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
             <span id="question-count" className="text-xs text-slate-500">{question.length}/500 characters</span>
             <div className="flex gap-2">
@@ -84,8 +115,8 @@ export default function SafetyAssistant({ sources, ownDocuments = false, aiWriti
 
         {turns.map(turn => <article key={turn.id} className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
           <div className="border-b border-slate-200 bg-slate-50 px-5 py-4 sm:px-6"><p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Your question</p><h3 className="mt-2 break-words text-lg font-semibold">{turn.question}</h3></div>
-          {turn.error ? <div className="space-y-3 p-5" role="alert"><p>{turn.error}</p><button disabled={busy} onClick={() => void send(turn.question)} className="min-h-11 rounded-lg border border-teal-700 px-4 text-teal-800">Retry question</button></div> : turn.result && <div className="space-y-5 p-5 sm:p-6">
-            <div className="flex flex-wrap items-center gap-2 text-xs font-semibold"><span className={`rounded-full px-3 py-1.5 ${turn.result.outcome === "answer" ? "bg-teal-50 text-teal-900" : "bg-amber-50 text-amber-900"}`}>{turn.result.outcome === "answer" ? "Supported by these sources" : turn.result.outcome === "partial" ? "Partial coverage — check the limits" : "Not covered by these sources"}</span><span className="text-slate-500">{turn.result.method === "ai-written" ? "AI-written · check the cited passages" : turn.result.method === "ai-assisted" ? "AI-assisted interpretation · source-backed text" : turn.result.method === "source-guide" ? "Source guide" : "Related-source search"}</span></div>
+          {turn.error ? <div className="space-y-3 p-5"><p>{turn.error}</p>{turn.signIn && <a href="/sign-in" target="_blank" rel="noopener noreferrer" className="mr-3 inline-flex min-h-11 items-center font-semibold text-teal-800 underline">Sign in again<span className="sr-only"> (opens in a new tab)</span></a>}<button disabled={busy} onClick={() => void send(turn.question)} className="min-h-11 rounded-lg border border-teal-700 px-4 text-teal-800">Retry question</button></div> : turn.result && <div className="space-y-5 p-5 sm:p-6">
+            <div className="flex flex-wrap items-center gap-2 text-xs font-semibold"><span className={`rounded-full px-3 py-1.5 ${turn.result.outcome === "answer" ? "bg-teal-50 text-teal-900" : "bg-amber-50 text-amber-900"}`}>{badges(turn.result).status}</span><span className="text-slate-500">{badges(turn.result).method}</span></div>
             <p className="text-sm leading-6 text-slate-600">{turn.result.message}</p>
             {turn.result.notice && <p className="rounded-lg bg-slate-50 p-3 text-sm text-slate-600">{turn.result.notice}</p>}
             {turn.result.sections.map(section => <section key={section.id} className="border-l-4 border-teal-600 pl-4"><p className="text-xs font-semibold text-teal-800">{section.scope}</p><h4 className="mt-1 font-semibold">{section.title}</h4><p className="mt-2 text-sm leading-7 text-slate-700">{section.summary}</p><div className="mt-2 flex flex-wrap gap-2">{section.evidenceIds.map(id => { const number = turn.result!.evidence.findIndex(e => e.id === id) + 1; return <a key={id} className="inline-flex min-h-11 items-center rounded-lg bg-teal-50 px-3 text-xs font-semibold text-teal-900 underline focus-visible:outline-2" onClick={() => { const detail = document.getElementById(`source-${turn.id}-${id}`); if (detail instanceof HTMLDetailsElement) detail.open = true; }} href={`#source-${turn.id}-${id}`}>Source {number}</a>; })}</div></section>)}
@@ -97,12 +128,13 @@ export default function SafetyAssistant({ sources, ownDocuments = false, aiWriti
         </article>)}
       </div>
 
-      <aside className="space-y-5 lg:pt-1">
+      <aside className="space-y-5 lg:pt-1" aria-label="About the assistant">
         <div className="rounded-2xl border border-teal-100 bg-teal-50/70 p-5"><h2 className="font-semibold text-teal-950">Know what you&apos;re checking</h2><ul className="mt-3 space-y-3 text-sm leading-6 text-teal-950"><li><strong>Federal:</strong> powered industrial truck safety.</li><li><strong>Tennessee:</strong> employer injury and fatality reporting.</li><li><strong>Lipscomb:</strong> university documents added in the Source library.</li></ul><p className="mt-4 border-t border-teal-200 pt-4 text-sm leading-6 text-teal-950">Need to record an event? <a href="/report" className="font-semibold underline">Open the incident form.</a></p></div>
         <details className="rounded-xl border border-slate-200 bg-white p-4"><summary className="min-h-11 cursor-pointer font-semibold">Source library · {sources.length} documents</summary><ul className="mt-3 space-y-4">{sources.map(source => <li key={source.id}><a href={source.url} target="_blank" rel="noopener noreferrer" className="text-sm font-medium text-teal-800 underline">{source.title}<span className="sr-only"> opens in a new tab</span></a><p className="mt-1 text-xs leading-5 text-slate-500">{source.dated}</p></li>)}</ul></details>
-        <p className="px-1 text-xs leading-6 text-slate-500">Each question is checked on its own. Responses stay on this page. Questions and whether they were answered are saved with the demo&apos;s existing statistics; clearing this view does not delete those records.</p>
-        {aiWriting && <p className="px-1 text-xs leading-6 text-slate-500">AI writing is on. When the documents contain an answer, an AI model (Claude) writes a short summary from the matching passages, and the passages are shown with it. Your question and those passages are sent to Anthropic to write the summary.</p>}
-        {meaningSearch && <p className="px-1 text-xs leading-6 text-slate-500">Search by meaning is on. The assistant also finds passages that say the same thing in other words. {meaningSearch === "voyage" ? "To compare meanings, your question is sent to Voyage AI, an embeddings service." : "This copy uses a test model on this computer; the question does not leave it."}</p>}
+        <p className="px-1 text-xs leading-6 text-slate-600">Each question is checked on its own. Responses stay on this page. Each question is saved with your account and whether it was answered. Safety managers see the wording of your questions, answered or unanswered, without your name. Some questions are saved without their wording: the ones the assistant&apos;s rules turn away as personal (pay or benefits, a diagnosis or treatment, a decision about one person). The rules do not catch every personal question, and every other question is saved word for word, so leave out names and health details. Clearing this view does not delete those records.</p>
+        {aiWriting && <p className="px-1 text-xs leading-6 text-slate-600">AI writing is on. When the documents contain an answer, an AI model (Claude) writes a short summary from the matching passages, and the passages are shown with it. Your question and those passages are sent to Anthropic to write the summary.</p>}
+        {meaningSearch && <p className="px-1 text-xs leading-6 text-slate-600">Search by meaning is on. The assistant also finds passages that say the same thing in other words. {meaningSearch === "voyage" ? "To compare meanings, your question is sent to Voyage AI, an embeddings service." : "This copy uses a test model on this computer; the question does not leave it."}</p>}
+        {meaningGap && <p className="px-1 text-xs leading-6 text-slate-600">{meaningGap.missing >= meaningGap.total ? "For Safety managers: search by meaning is set up, but no active passage is indexed for it yet, so every question finds its passages by keyword search only." : `For Safety managers: search by meaning is held back. ${meaningGap.missing} of ${meaningGap.total} active passages ${meaningGap.missing === 1 ? "is" : "are"} not indexed for it (not indexed yet, refused by the embeddings service, or its text changed since it was indexed), and until all are indexed, nearly every question finds its passages by keyword search only. The Source library page usually marks the documents concerned.`}</p>}
       </aside>
     </div>
   </div>;

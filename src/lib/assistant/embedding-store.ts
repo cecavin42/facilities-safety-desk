@@ -86,6 +86,45 @@ async function saveVectors(
   );
 }
 
+// A retired version is never searched, so its embeddings are only storage
+// (about 5 KB a passage). Removed when it is retired (for one document) or by
+// the clean-up below. Activating it again embeds it anew. Returns the count.
+export async function dropRetiredEmbeddings(db: Db, documentId?: string) {
+  const { rowCount } = await db.query(
+    `DELETE FROM passage_embeddings e USING source_versions v
+     WHERE e.version_id = v.id AND v.state = 'retired'${documentId ? " AND v.document_id = $1" : ""}`,
+    documentId ? [documentId] : [],
+  );
+  return rowCount ?? 0;
+}
+
+// The clean-up (npm run embeddings:index -- --prune): the rows of retired
+// versions, and the rows of every model other than the one in use (a model
+// that was tried, or the one before a switch). countOnly: nothing is removed.
+export async function pruneEmbeddings(
+  db: Db,
+  model: string,
+  { countOnly = false }: { countOnly?: boolean } = {},
+) {
+  const retired = countOnly
+    ? Number(
+        (
+          await db.query(
+            "SELECT count(*) AS n FROM passage_embeddings e JOIN source_versions v ON v.id = e.version_id WHERE v.state = 'retired'",
+          )
+        ).rows[0].n,
+      )
+    : await dropRetiredEmbeddings(db);
+  const others = countOnly
+    ? "SELECT count(*) AS n FROM passage_embeddings e JOIN source_versions v ON v.id = e.version_id WHERE v.state <> 'retired' AND e.model <> $1"
+    : "DELETE FROM passage_embeddings WHERE model <> $1";
+  const result = await db.query(others, [model]);
+  return {
+    retired,
+    otherModels: countOnly ? Number(result.rows[0].n) : (result.rowCount ?? 0),
+  };
+}
+
 export type IndexResult = {
   passages: number;
   // Had a current vector before this run.
@@ -94,7 +133,18 @@ export type IndexResult = {
   tokens: number;
   // Why the run stopped early, when it did. Nothing made so far is lost.
   stopped?: string;
+  // Passages the provider refused on their own (a 400 or a wrong answer for
+  // that one text). They are left out and named, and the rest of the version
+  // is still embedded; a rerun will not change them until their text changes.
+  refused?: string[];
 };
+
+// A refusal tied to the texts sent, not to the key or the provider: the batch
+// is split until the passage the provider will not take is found.
+const REFUSED = new Set(["bad-request", "bad-response"]);
+// When this many passages are refused before any one is embedded, the
+// requests themselves are wrong (a setting, not a passage): stop.
+const REFUSED_BEFORE_STOP = 3;
 
 const wait = (ms: number, signal?: AbortSignal) =>
   new Promise<void>((resolve) => {
@@ -148,13 +198,16 @@ export async function indexVersion(
   const todo = texts.filter((t) => stored.get(t.id) !== t.hash);
   result.already = passages.length - todo.length;
   let size = BATCH;
+  // Smaller requests while a refused passage is being looked for.
+  let narrow: number | undefined;
   let failures = 0;
+  const refused: string[] = [];
   for (let at = 0; at < todo.length; ) {
     if (signal?.aborted) {
       result.stopped = "out-of-time";
       break;
     }
-    const batch = todo.slice(at, at + size);
+    const batch = todo.slice(at, at + Math.min(size, narrow ?? size));
     try {
       const limit = AbortSignal.timeout(requestMs);
       const { vectors, tokens } = await provider.embed(
@@ -162,6 +215,8 @@ export async function indexVersion(
         "document",
         signal ? AbortSignal.any([signal, limit]) : limit,
       );
+      // Billed as soon as the reply arrives, whatever happens next.
+      result.tokens += tokens;
       if (vectors.length !== batch.length)
         throw new EmbeddingError("bad-response");
       await saveVectors(
@@ -175,7 +230,6 @@ export async function indexVersion(
         })),
       );
       result.embedded += batch.length;
-      result.tokens += tokens;
       at += batch.length;
       failures = 0;
     } catch (error) {
@@ -183,6 +237,22 @@ export async function indexVersion(
       if (signal?.aborted) {
         result.stopped = "out-of-time";
         break;
+      }
+      if (REFUSED.has(reason)) {
+        if (batch.length > 1) {
+          narrow = Math.ceil(batch.length / 2);
+          continue;
+        }
+        // The one passage the provider will not take: left out, named, and
+        // the rest goes on in full-size requests.
+        refused.push(batch[0].id);
+        at += 1;
+        narrow = undefined;
+        if (!result.embedded && refused.length >= REFUSED_BEFORE_STOP) {
+          result.stopped = reason;
+          break;
+        }
+        continue;
       }
       if (!RETRYABLE.has(reason) || failures >= retries) {
         result.stopped = reason;
@@ -195,6 +265,7 @@ export async function indexVersion(
       await wait(Math.min(60_000, 1000 * 2 ** (failures - 1)), signal);
     }
   }
+  if (refused.length) result.refused = refused;
   return result;
 }
 

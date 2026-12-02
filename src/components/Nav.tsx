@@ -18,7 +18,9 @@ import {
 } from "lucide-react";
 import { useCurrentUser, signOut } from "./SessionUser";
 import Brand from "./Brand";
+// The Safety assistant is the page people land on, so it comes first.
 const links = [
+  { href: "/assistant", label: "Safety assistant", icon: Sparkles },
   { href: "/", label: "Overview", icon: LayoutDashboard },
   { href: "/records", label: "Incident register", icon: ClipboardList },
   { href: "/report", label: "New report", icon: FilePlus2 },
@@ -35,12 +37,12 @@ const links = [
     admin: true,
   },
   { href: "/sources", label: "Source library", icon: BookOpen },
-  { href: "/assistant", label: "Safety assistant", icon: Sparkles },
 ];
 export default function Nav({ onNavigate }: { onNavigate?: () => void }) {
   const path = usePathname();
   const user = useCurrentUser();
   const [error, setError] = useState("");
+  const [signingOut, setSigningOut] = useState(false);
   const initials = user.name
     .split(/\s+/)
     .filter(Boolean)
@@ -63,10 +65,10 @@ export default function Nav({ onNavigate }: { onNavigate?: () => void }) {
   return (
     <div className="sidenav">
       <Link
-        href="/"
+        href="/assistant"
         className="side-brand"
+        aria-label="Facilities Safety Desk. Safety assistant"
         onClick={onNavigate}
-        aria-label="Facilities Safety Desk overview"
       >
         <Brand light />
       </Link>
@@ -118,8 +120,15 @@ export default function Nav({ onNavigate }: { onNavigate?: () => void }) {
             aria-label="Sign out"
             title="Sign out"
             className="side-signout icon-button"
+            disabled={signingOut}
+            aria-busy={signingOut}
             onClick={() => {
-              void signOut().catch((e) => setError(e.message));
+              setError("");
+              setSigningOut(true);
+              void signOut().catch((e) => {
+                setError(e.message);
+                setSigningOut(false);
+              });
             }}
           >
             <LogOut size={17} />

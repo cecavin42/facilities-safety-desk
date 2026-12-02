@@ -142,6 +142,39 @@ test("assistant period is exactly twelve calendar weeks including empty weeks", 
   assert.equal(result.weeks.at(-1)!.values[1], 1);
   assert.equal(result.weeks[0].values[0], 0);
 });
+test("cost-206 questions to review: one row per question, newest first among equals, none cut off", () => {
+  const unanswered = (question: string, askedAt: string) => ({
+    question,
+    answered: false,
+    askedAt,
+  });
+  const result = assistantWindow(
+    [
+      unanswered("Who do I call after a spill at Northfield?", "2026-10-20T10:00:00Z"),
+      unanswered("Who do I call after a spill at Northfield?", "2026-10-21T10:00:00Z"),
+      unanswered("who do i call after a  spill at northfield", "2026-10-22T10:00:00Z"),
+      unanswered("Northfield boiler room key, 555-0101?", "2026-10-23T10:00:00Z"),
+      unanswered("Northfield 1979 wing exits", "2026-10-24T10:00:00Z"),
+      unanswered("Northfield roof access", "2026-10-25T10:00:00Z"),
+      unanswered("Northfield lab eyewash", "2026-10-26T10:00:00Z"),
+      { question: "Northfield fire drill", answered: true, askedAt: "2026-11-01T10:00:00Z" },
+      unanswered("Northfield gas smell, call 555-0102?", "2026-11-03T11:59:00Z"),
+    ],
+    now,
+  );
+  // Wording that differs only in capitals, spacing or the closing mark is one
+  // row, shown the way it was last typed.
+  assert.deepEqual(result.declined[0], ["who do i call after a spill at northfield", 3]);
+  // The question that has just gone unanswered leads those asked once.
+  assert.equal(result.declined[1][0], "Northfield gas smell, call 555-0102?");
+  // Guard: the short list on the page stays five rows.
+  assert.equal(result.declined.length, 5);
+  // The whole list is kept, so a single new question is never cut off.
+  assert.equal(result.declinedAll.length, 6);
+  assert.deepEqual(result.declinedAll.at(-1), ["Northfield boiler room key, 555-0101?", 1]);
+  // Guard: answered questions never appear in the list.
+  assert.ok(!result.declinedAll.some(([q]) => q.includes("fire drill")));
+});
 test("import duplicate detection checks existing records and repeats in the file", () => {
   const [a, b] = seedRecords(now);
   const result = planImport([a, b, b], [a]);

@@ -1,11 +1,10 @@
+import type { Metadata } from "next";
 import Dashboard from "@/components/Dashboard";
-// Preserve Catherine's last-updated indicator: this is the build date.
-const lastUpdated = new Date().toLocaleDateString("en-US", {
-  month: "long",
-  day: "numeric",
-  year: "numeric",
-  timeZone: "America/Chicago",
-});
+
+export const metadata: Metadata = { title: "Overview" };
+
+// Catherine's freshness indicator stays in the Overview footer; it now shows
+// when the records were last loaded from the server (see lib/freshness.ts).
 export default function Home() {
-  return <Dashboard lastUpdated={lastUpdated} />;
+  return <Dashboard />;
 }

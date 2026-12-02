@@ -1,6 +1,7 @@
 "use client";
 import { useState } from "react";
-export const SERIES = ["#2477c5", "#c35d28", "#128463", "#ab7400"];
+// ux-404: dark to light, so neighbours differ in lightness (1.56:1 or more), not only in hue; each 3:1 or more on white.
+export const SERIES = ["#0f2f57", "#8c3811", "#1c7f60", "#c08a12"];
 export type Stack = { label: string; values: number[] };
 export function Legend({ names }: { names: string[] }) {
   return (
@@ -18,10 +19,24 @@ export function Legend({ names }: { names: string[] }) {
     </ul>
   );
 }
+// The rows behind "Where incidents happen": places first, then equipment,
+// each label saying which it is (the same labels as the CSV summary).
+export function whereRows(
+  byLocation: { label: string; value: number }[],
+  byEquipment: { label: string; value: number }[],
+): [string, number][] {
+  return [
+    ...byLocation.map((r): [string, number] => [`Location: ${r.label}`, r.value]),
+    ...byEquipment.map((r): [string, number] => [`Equipment: ${r.label}`, r.value]),
+  ];
+}
 export function DataTable({
+  caption,
   head,
   rows,
 }: {
+  // Names the table for a screen reader and tells the three tables apart.
+  caption: string;
   head: string[];
   rows: (string | number)[][];
 }) {
@@ -29,13 +44,15 @@ export function DataTable({
     <details className="mt-4 rounded-lg border border-slate-200">
       <summary className="min-h-11 cursor-pointer p-3 text-sm font-semibold text-teal-800">
         View exact values as a table
+        <span className="sr-only">: {caption}</span>
       </summary>
       <div
         className="data-table-scroll overflow-x-auto p-3"
         tabIndex={0}
-        aria-label="Scrollable chart data"
+        aria-label={`${caption} data`}
       >
         <table className="w-full text-left text-sm">
+          <caption className="sr-only">{caption}</caption>
           <thead className="bg-slate-50 text-xs text-slate-600">
             <tr>
               {head.map((h) => (
@@ -48,11 +65,17 @@ export function DataTable({
           <tbody className="divide-y divide-slate-100">
             {rows.map((row, i) => (
               <tr key={i}>
-                {row.map((cell, j) => (
-                  <td key={j} className="p-2 tabular-nums">
-                    {cell}
-                  </td>
-                ))}
+                {row.map((cell, j) =>
+                  j === 0 ? (
+                    <th scope="row" key={j} className="p-2 font-normal">
+                      {cell}
+                    </th>
+                  ) : (
+                    <td key={j} className="p-2 tabular-nums">
+                      {cell}
+                    </td>
+                  ),
+                )}
               </tr>
             ))}
           </tbody>
@@ -62,11 +85,15 @@ export function DataTable({
   );
 }
 export function StackedColumns({
+  title,
   data,
   names,
   height = 180,
   unit = "records",
 }: {
+  // Names the chart's group of column buttons (two charts share the page).
+  // Optional so other callers keep working; without it the old name stays.
+  title?: string;
   data: Stack[];
   names: string[];
   height?: number;
@@ -81,10 +108,7 @@ export function StackedColumns({
   return (
     <div className="min-w-0">
       <Legend names={names} />
-      <p
-        className="chart-instructions my-3 min-h-10 text-xs leading-5 text-slate-600"
-        role="status"
-      >
+      <p className="chart-instructions my-3 min-h-10 text-xs leading-5 text-slate-600">
         {current
           ? `${current.label}: ${names.map((n, i) => `${n} ${current.values[i]}`).join(" · ")}`
           : "Select, focus, or hover a column to inspect counts. Scroll the chart to see every period."}
@@ -95,11 +119,12 @@ export function StackedColumns({
       <div
         className="chart-scroll max-w-full overflow-x-auto pb-2"
         role="group"
-        aria-label="Interactive time-series chart"
+        aria-label={title ? `${title} chart` : "Interactive time-series chart"}
       >
         <div className="flex gap-2" style={{ minWidth: data.length * 48 }}>
           {data.map((d) => {
             const total = d.values.reduce((a, b) => a + b, 0);
+            const bottom = d.values.findIndex((v) => v > 0);
             return (
               <button
                 type="button"
@@ -121,7 +146,13 @@ export function StackedColumns({
                     {d.values.map((v, i) => (
                       <span
                         key={i}
-                        style={{ flexGrow: v, background: SERIES[i] }}
+                        style={{
+                          flexGrow: v,
+                          background: SERIES[i],
+                          // ux-404: a white line between stacked segments.
+                          boxShadow:
+                            v > 0 && i > bottom ? "inset 0 -1px 0 #fff" : undefined,
+                        }}
                       />
                     ))}
                   </span>

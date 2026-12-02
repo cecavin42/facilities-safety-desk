@@ -4,6 +4,8 @@ import { api } from "@/lib/client-api";
 import { useCurrentUser } from "@/components/SessionUser";
 import { Plus, X, ShieldCheck } from "lucide-react";
 import PageHeader from "@/components/PageHeader";
+import { AUDIT_PAGE_SIZE } from "@/lib/access";
+import { roleSuggestion } from "./role-suggestion";
 const actionLabels: Record<string, string> = {
   "source.draft_created": "Source draft uploaded",
   "source.activated": "Source version activated",
@@ -18,14 +20,6 @@ const actionLabels: Record<string, string> = {
   "account.created": "Account created",
   "account.access_changed": "Account access changed",
 };
-// Catherine's suggestion in the team notes: Lipscomb addresses are Safety
-// managers, personal addresses are Employees. The form suggests the role; the
-// administrator decides.
-const ADMIN_EMAIL_DOMAINS = ["mail.lipscomb.edu", "lipscomb.edu"];
-function suggestRole(email: string) {
-  const domain = email.trim().toLowerCase().split("@")[1] ?? "";
-  return ADMIN_EMAIL_DOMAINS.includes(domain) ? "admin" : "user";
-}
 type User = {
   id: string;
   name: string;
@@ -53,11 +47,12 @@ export default function AdminPage() {
   const [users, setUsers] = useState<User[]>([]);
   const [showDisabled, setShowDisabled] = useState(false);
   const [audit, setAudit] = useState<Audit[]>([]);
+  // Whether the log holds entries older than those loaded.
+  const [olderAudit, setOlderAudit] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [role, setRole] = useState("user");
-  const [roleTouched, setRoleTouched] = useState(false);
+  const [suggestion, setSuggestion] = useState("");
   async function load() {
     try {
       const [u, a] = await Promise.all([
@@ -66,8 +61,31 @@ export default function AdminPage() {
       ]);
       setUsers(u);
       setAudit(a);
+      setOlderAudit(a.length === AUDIT_PAGE_SIZE);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not load accounts.");
+    }
+  }
+  async function moreActivity() {
+    if (visibleAudit < audit.length || !olderAudit) {
+      setVisibleAudit((n) => n + 10);
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const older = await api<Audit[]>(
+        `/api/admin/audit?before=${encodeURIComponent(audit[audit.length - 1].id)}`,
+      );
+      setAudit((loaded) => [...loaded, ...older]);
+      setOlderAudit(older.length === AUDIT_PAGE_SIZE);
+      setVisibleAudit((n) => n + 10);
+    } catch (e) {
+      setError(
+        e instanceof Error ? e.message : "Older activity could not be loaded.",
+      );
+    } finally {
+      setBusy(false);
     }
   }
   useEffect(() => {
@@ -86,8 +104,7 @@ export default function AdminPage() {
         body: JSON.stringify(Object.fromEntries(data)),
       });
       form.reset();
-      setRole("user");
-      setRoleTouched(false);
+      setSuggestion("");
       accountDialog.current?.close();
       setMessage(
         "Account created. Share the initial password privately with the approved person.",
@@ -117,17 +134,20 @@ export default function AdminPage() {
       setBusy(false);
     }
   }
-  async function access(event: React.FormEvent<HTMLFormElement>, id: string) {
+  async function access(event: React.FormEvent<HTMLFormElement>, user: User) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
     setBusy(true);
     setError("");
     try {
-      await api(`/api/admin/users/${encodeURIComponent(id)}`, {
+      // The row as this page shows it: the server refuses the change if
+      // another manager has changed the account since.
+      await api(`/api/admin/users/${encodeURIComponent(user.id)}`, {
         method: "PATCH",
         body: JSON.stringify({
           role: data.get("role"),
           active: data.get("active") === "on",
+          expected: { role: user.role, active: !user.banned },
         }),
       });
       setMessage(
@@ -252,9 +272,7 @@ export default function AdminPage() {
               name="email"
               type="email"
               required
-              onChange={(e) => {
-                if (!roleTouched) setRole(suggestRole(e.target.value));
-              }}
+              onChange={(e) => setSuggestion(roleSuggestion(e.target.value))}
             />
           </label>
           <label className="text-sm font-semibold">
@@ -274,18 +292,19 @@ export default function AdminPage() {
             <select
               className="control mt-2"
               name="role"
-              value={role}
-              onChange={(e) => {
-                setRole(e.target.value);
-                setRoleTouched(true);
-              }}
+              defaultValue="user"
+              aria-describedby="role-suggestion"
             >
               <option value="user">Employee</option>
               <option value="admin">Safety manager / admin</option>
             </select>
-            <span className="mt-1 block text-xs font-normal text-slate-500">
-              Suggested from the email address: Lipscomb addresses as Safety
-              manager / admin, other addresses as Employee. Change it if needed.
+            <span
+              id="role-suggestion"
+              aria-live="polite"
+              className="mt-1 block text-xs font-normal text-slate-500"
+            >
+              {suggestion ||
+                "A new account starts as Employee. Choose Safety manager / admin only for people who manage safety."}
             </span>
           </label>
           <button className="btn-primary" disabled={busy}>
@@ -317,8 +336,10 @@ export default function AdminPage() {
           .filter((u) => showDisabled || !u.banned)
           .map((user) => (
             <form
-              onSubmit={(event) => void access(event, user.id)}
-              key={user.id}
+              onSubmit={(event) => void access(event, user)}
+              // A row whose account changed is drawn afresh, so its fields
+              // show the account as it now stands.
+              key={`${user.id}:${user.role}:${user.banned}`}
               className="member-row"
             >
               <span className="member-avatar">
@@ -360,6 +381,7 @@ export default function AdminPage() {
                   disabled={busy || user.id === actor.id}
                 />
                 Active
+                <span className="sr-only"> for {user.name}</span>
               </label>
               <button
                 className="btn-secondary member-save"
@@ -371,6 +393,7 @@ export default function AdminPage() {
               <button
                 type="button"
                 className="text-action"
+                aria-label={`Issue recovery link for ${user.name}`}
                 disabled={busy || user.banned || user.id === actor.id}
                 onClick={() => void recoveryLink(user.id, user.name)}
               >
@@ -383,7 +406,7 @@ export default function AdminPage() {
         <h2 className="text-xl font-semibold">
           Recent security and record activity
         </h2>
-        <ul className="mt-4 divide-y">
+        <ul className="mt-4 divide-y divide-slate-100">
           {audit.slice(0, visibleAudit).map((item) => (
             <li className="py-3 text-sm" key={item.id}>
               <p className="font-medium">
@@ -397,10 +420,11 @@ export default function AdminPage() {
             </li>
           ))}
         </ul>
-        {visibleAudit < audit.length && (
+        {(visibleAudit < audit.length || olderAudit) && (
           <button
             className="text-action audit-more"
-            onClick={() => setVisibleAudit((n) => n + 10)}
+            disabled={busy}
+            onClick={() => void moreActivity()}
           >
             Show more activity
           </button>

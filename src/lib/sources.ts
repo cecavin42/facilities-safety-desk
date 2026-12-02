@@ -3,14 +3,16 @@ import { createHash, randomUUID } from "node:crypto";
 import { database } from "./database";
 import { transaction } from "./db/repository";
 import { HttpError } from "./server-access";
+import { isSourceId, requireAdminInTransaction } from "./admin-check";
 import {
   catalogOf,
   readableText,
+  type Catalog,
   type SourceDocument,
   type SourcePassage,
 } from "./source-types";
 import { configuredProvider } from "./assistant/embedding-client";
-import { indexVersion } from "./assistant/embedding-store";
+import { dropRetiredEmbeddings, indexVersion } from "./assistant/embedding-store";
 
 // Semantic search (optional, off without an embeddings key): the passages of
 // a version are embedded when it is uploaded, and whatever is still missing
@@ -31,9 +33,9 @@ async function indexForSearch(versionId: string, passages: SourcePassage[]) {
       passages.map((p) => ({ id: p.id, text: readableText(p.text) })),
       { signal: AbortSignal.timeout(INDEX_AT_UPLOAD_MS), retries: 1 },
     );
-    if (result.stopped)
+    if (result.stopped || result.refused)
       console.warn(
-        `[sources] semantic index incomplete (${result.stopped}): ${result.already + result.embedded} of ${result.passages} passages`,
+        `[sources] semantic index incomplete (${result.stopped ?? `refused by the provider: ${result.refused!.join(", ")}`}): ${result.already + result.embedded} of ${result.passages} passages`,
       );
     return result;
   } catch {
@@ -41,11 +43,29 @@ async function indexForSearch(versionId: string, passages: SourcePassage[]) {
     return undefined;
   }
 }
-export async function activeCatalog() {
-  const { rows } = await database().query(
-    "SELECT id,document_id,title,publisher,revision,version,source_url,scope,credit,origin,passages FROM source_versions WHERE state='active' ORDER BY document_id",
+// gate-19: a version's passages never change after upload; only which
+// versions are active does. So each call reads the ids of the active versions
+// (and xmin, which changes with any update of a row), and the whole library
+// only when those differ from the read before. Before, every question read it
+// in full twice, also one that a rule turned away.
+type Query = (
+  text: string,
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+) => Promise<{ rows: any[] }>;
+let held: { key: string; catalog: Catalog } | undefined;
+const keyOf = (rows: { id: string; row: string }[]) =>
+  rows.map((r) => `${r.id}:${r.row}`).join(",");
+export async function activeCatalog(
+  query: Query = (text) => database().query(text),
+) {
+  const { rows: active } = await query(
+    "SELECT id,xmin::text AS row FROM source_versions WHERE state='active' ORDER BY document_id,id",
   );
-  return catalogOf(
+  if (held && held.key === keyOf(active)) return held.catalog;
+  const { rows } = await query(
+    "SELECT id,xmin::text AS row,document_id,title,publisher,revision,version,source_url,scope,credit,origin,passages FROM source_versions WHERE state='active' ORDER BY document_id,id",
+  );
+  const catalog = catalogOf(
     rows.map(
       (r) =>
         ({
@@ -67,6 +87,8 @@ export async function activeCatalog() {
       })),
     ),
   );
+  held = { key: keyOf(rows), catalog };
+  return catalog;
 }
 export async function listSources(admin: boolean) {
   // With semantic search on, an administrator also sees how many passages of
@@ -80,9 +102,7 @@ export async function listSources(admin: boolean) {
   ).rows;
 }
 export async function sourceDetail(id: string, admin: boolean) {
-  if (
-    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)
-  )
+  if (!isSourceId(id))
     throw new HttpError("Source not found.", 404);
   const {
     rows: [row],
@@ -175,14 +195,29 @@ export function chunkPages(
     if (!text) continue;
     const paragraphs = text.split(/\n\s*\n/);
     let chunk = "";
-    const push = () => {
-      if (chunk.trim())
+    // Inside a page, each passage starts with the last sentence of the one
+    // before, so that a list keeps the sentence that says what it is ("The
+    // following items are NOT permitted:"). The pieces of one long paragraph
+    // overlap already and do not get it. The carried sentence does not count
+    // toward the 1,600 characters, so no passage is added.
+    // A lead that only introduces a list ("...NOT permitted:") is carried only
+    // when this passage goes on with that list (rag-402).
+    let lead = { text: "", forList: false };
+    const push = (overlapping = false) => {
+      const body = chunk.trim();
+      if (body) {
+        const carry =
+          !overlapping &&
+          lead.text &&
+          (!lead.forList || isListItem(body.split("\n", 1)[0].trim()));
         chunks.push({
           id: `${versionId}:${chunks.length + 1}`,
           docId: documentId,
           label: `page ${page.page}`,
-          text: chunk.trim(),
+          text: carry ? `${lead.text}\n\n${body}` : body,
         });
+        lead = leadFrom(body);
+      }
       chunk = "";
     };
     for (const paragraph of paragraphs) {
@@ -190,13 +225,67 @@ export function chunkPages(
       if (paragraph.length > 1600) {
         for (let start = 0; start < paragraph.length; start += 1400) {
           chunk = paragraph.slice(start, start + 1600);
-          push();
+          push(start > 0);
+          // A further piece only while text is left that this piece does not
+          // hold: after the piece that reaches the end, the next would only
+          // repeat its tail.
+          if (!paragraph.slice(start + 1600).trim()) break;
         }
       } else chunk += (chunk ? "\n\n" : "") + paragraph;
     }
     push();
   }
+  // Pages of blank lines can pass the length check and still leave nothing.
+  if (!chunks.length)
+    throw new HttpError(
+      "No usable text was found. Scanned PDFs need OCR before upload.",
+    );
   return chunks;
+}
+// The last CARRY characters of a text at most, from the start of a line (or
+// of a word, when there is no line break there).
+const CARRY = 300;
+function tailOf(text: string) {
+  if (text.length <= CARRY) return text;
+  const tail = text.slice(-CARRY);
+  const line = tail.indexOf("\n");
+  if (line >= 0) return tail.slice(line + 1).trim();
+  const space = tail.search(/\s/);
+  return space >= 0 ? tail.slice(space + 1).trim() : "";
+}
+// The text after the last full stop, question or exclamation mark of a passage.
+function lastSentence(text: string) {
+  return text.split(/(?<=[.!?])\s+/).at(-1)!.trim();
+}
+// A line that starts with a list mark: "-", "*", "•", "1.", "2)", "a.".
+function isListItem(line: string) {
+  return /^(?:[-*•▪◦–]|\d{1,3}[.)]|[a-z][.)])\s/i.test(line);
+}
+// What the next passage starts with (rag-402). List items rarely end in a full
+// stop, so the "last sentence" can hold a lead-in, a whole list and the line
+// after it; its tail would then be bare list items without the words that ban
+// them. So: when the passage ends inside a marked list, carry the list's
+// lead-in line (the last line ending in ":"), and only if the next passage
+// goes on with the list; when the list ended before, carry only the lines
+// after it; never a tail that starts inside a list.
+function leadFrom(body: string) {
+  const sentence = lastSentence(body);
+  const lines = sentence
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const lastItem = lines.findLastIndex(isListItem);
+  if (lastItem < 0) return { text: tailOf(sentence), forList: false };
+  if (lastItem < lines.length - 1)
+    return {
+      text: tailOf(lines.slice(lastItem + 1).join("\n")),
+      forList: false,
+    };
+  const leadIn = lines.findLastIndex((l) => l.endsWith(":"));
+  return {
+    text: leadIn >= 0 && leadIn < lastItem ? tailOf(lines[leadIn]) : "",
+    forList: true,
+  };
 }
 export async function createSource(
   actorId: string,
@@ -245,22 +334,20 @@ export async function createSource(
   const hash = createHash("sha256").update(bytes).digest("hex");
   const created = await transaction(database(), async (client) => {
     await client.query("SELECT pg_advisory_xact_lock(5563,4)");
-    const actor = await client.query(
-      "SELECT id FROM \"user\" WHERE id=$1 AND role='admin' AND COALESCE(banned,false)=false FOR SHARE",
-      [actorId],
-    );
-    if (!actor.rowCount)
-      throw new HttpError("Administrator access is required.", 403);
-    if (
-      fields.documentId &&
-      !(
-        await client.query(
-          "SELECT id FROM source_versions WHERE document_id=$1",
+    await requireAdminInTransaction(client, actorId);
+    const earlier = fields.documentId
+      ? await client.query(
+          "SELECT id,origin FROM source_versions WHERE document_id=$1 ORDER BY version",
           [documentId],
         )
-      ).rowCount
-    )
+      : undefined;
+    if (earlier && !earlier.rowCount)
       throw new HttpError("Choose an existing source to replace.");
+    // A new version keeps the origin of the first one: a corrected copy of a
+    // bundled regulation stays a regulation and never passes for the
+    // organisation's own procedure (rag-403).
+    const origin =
+      earlier?.rows[0]?.origin === "bundled" ? "bundled" : "upload";
     const {
       rows: [next],
     } = await client.query(
@@ -280,7 +367,7 @@ export async function createSource(
         409,
       );
     await client.query(
-      "INSERT INTO source_versions(id,document_id,version,title,publisher,revision,source_url,scope,credit,origin,state,passages,content_hash,file_name,file_type,file_bytes,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'upload','draft',$10,$11,$12,$13,$14,$15)",
+      "INSERT INTO source_versions(id,document_id,version,title,publisher,revision,source_url,scope,credit,origin,state,passages,content_hash,file_name,file_type,file_bytes,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$16,'draft',$10,$11,$12,$13,$14,$15)",
       [
         id,
         documentId,
@@ -297,6 +384,7 @@ export async function createSource(
         type,
         Buffer.from(bytes),
         actorId,
+        origin,
       ],
     );
     await client.query(
@@ -317,37 +405,65 @@ export async function transitionSource(
   id: string,
   state: "active" | "retired",
 ) {
-  if (
-    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)
-  )
+  if (!isSourceId(id))
     throw new HttpError("Source not found.", 404);
   await transaction(database(), async (client) => {
     await client.query("SELECT pg_advisory_xact_lock(5563,4)");
-    const actor = await client.query(
-      "SELECT id FROM \"user\" WHERE id=$1 AND role='admin' AND COALESCE(banned,false)=false FOR SHARE",
-      [actorId],
-    );
-    if (!actor.rowCount)
-      throw new HttpError("Administrator access is required.", 403);
+    await requireAdminInTransaction(client, actorId);
     const {
       rows: [row],
     } = await client.query(
-      "SELECT document_id,state FROM source_versions WHERE id=$1 FOR UPDATE",
+      "SELECT document_id,state,version,jsonb_array_length(passages) AS passage_count FROM source_versions WHERE id=$1 FOR UPDATE",
       [id],
     );
     if (!row) throw new HttpError("Source not found.", 404);
-    if (state === "active")
-      await client.query(
-        "UPDATE source_versions SET state='retired',retired_at=now() WHERE document_id=$1 AND state='active' AND id<>$2",
+    // A version without passages would silently take the document's text out
+    // of what the assistant reads, so it never replaces the working version.
+    // (passages is NOT NULL, so the database always returns a count here.)
+    if (
+      state === "active" &&
+      row.passage_count !== undefined &&
+      !(Number(row.passage_count) > 0)
+    )
+      throw new HttpError(
+        "This version has no readable text; it cannot be activated.",
+        409,
+      );
+    // A repeated click changes nothing: the dates and the activity log keep
+    // the moment the version really changed state. (An activation still
+    // retries missing embeddings below, after the transaction.)
+    if (row.state === state) return;
+    if (state === "active") {
+      // The version this one replaces is retired with its own entry in the
+      // activity log, so the log says when it stopped counting, and who did it.
+      const { rows: replaced } = await client.query(
+        "UPDATE source_versions SET state='retired',retired_at=now() WHERE document_id=$1 AND state='active' AND id<>$2 RETURNING id,version",
         [row.document_id, id],
       );
+      for (const old of replaced)
+        await client.query(
+          "INSERT INTO audit_log(actor_id,action,target_id,details) VALUES($1,'source.retired',$2,$3)",
+          [
+            actorId,
+            old.id,
+            JSON.stringify({ version: old.version, replacedBy: row.version }),
+          ],
+        );
+    }
     await client.query(
       "UPDATE source_versions SET state=$2,activated_at=CASE WHEN $2='active' THEN now() ELSE activated_at END,retired_at=CASE WHEN $2='retired' THEN now() ELSE NULL END WHERE id=$1",
       [id, state],
     );
+    // A version this change retired is no longer searched by meaning.
+    await dropRetiredEmbeddings(client, row.document_id);
     await client.query(
-      "INSERT INTO audit_log(actor_id,action,target_id) VALUES($1,$2,$3)",
-      [actorId, `source.${state === "active" ? "activated" : "retired"}`, id],
+      "INSERT INTO audit_log(actor_id,action,target_id,details) VALUES($1,$2,$3,$4)",
+      [
+        actorId,
+        `source.${state === "active" ? "activated" : "retired"}`,
+        id,
+        JSON.stringify({ version: row.version }),
+      ],
     );
   });
   // A version whose embeddings could not be made at upload gets a second

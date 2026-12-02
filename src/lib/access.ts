@@ -12,3 +12,5 @@ export const ROLE_LABELS: Record<Role, string> = {
 export function isAdmin(user: CurrentUser) {
   return user.role === "admin";
 }
+// The activity log is read in pages of this many entries, newest first.
+export const AUDIT_PAGE_SIZE = 100;

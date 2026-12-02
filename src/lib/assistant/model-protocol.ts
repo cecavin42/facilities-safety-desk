@@ -19,6 +19,22 @@ export const ROUTING_SCHEMA = {
     fullyCovered: { type: "boolean" },
   },
 };
+// Schema sent to the local model. An empty list becomes maxItems 0 (no
+// placeholder id), so every schema-valid reply also passes parseRouting.
+const idList = (base: { maxItems: number }, ids: string[]) =>
+  ids.length
+    ? { ...base, items: { type: "string", enum: ids } }
+    : { ...base, maxItems: 0, items: { type: "string" } };
+export function routingSchema(topicIds: string[], passageIds: string[]) {
+  return {
+    ...ROUTING_SCHEMA,
+    properties: {
+      ...ROUTING_SCHEMA.properties,
+      topicIds: idList(ROUTING_SCHEMA.properties.topicIds, topicIds),
+      passageIds: idList(ROUTING_SCHEMA.properties.passageIds, passageIds),
+    },
+  };
+}
 export function parseRouting(
   content: string,
   allowedPassages: string[] = [],
